@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/polkit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>LegionSpace4Linux</vendor>
+  <vendor_url>https://github.com/AayamPokhrel/LegionSpace4Linux</vendor_url>
+
+  <action id="org.legionspace.legion.control">
+    <description>Control Lenovo Legion hardware settings</description>
+    <message>Authentication is required to change Lenovo Legion hardware settings.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.legionspace.legion.tuning">
+    <description>Adjust Lenovo Legion power, thermal, and GPU clock limits</description>
+    <message>Authentication is required to adjust power, thermal, or GPU clock limits.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

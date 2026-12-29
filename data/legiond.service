@@ -1,0 +1,39 @@
+[Unit]
+Description=LegionSpace4Linux privileged hardware control & state-sync daemon
+After=dbus.service polkit.service systemd-udev-settle.service nvidia-powerd.service
+Wants=polkit.service
+
+[Service]
+Type=dbus
+BusName=org.legionspace.Legion1
+ExecStart=/usr/local/bin/legiond
+Restart=on-failure
+RestartSec=3
+
+# Persistent state storage (/var/lib/legiond/state.json, 0600 root:root)
+StateDirectory=legiond
+StateDirectoryMode=0700
+UMask=0077
+
+# Tight systemd sandboxing (still allows /sys, /dev/hidraw*, /dev/nvidia*, D-Bus)
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/legiond /sys /dev
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
