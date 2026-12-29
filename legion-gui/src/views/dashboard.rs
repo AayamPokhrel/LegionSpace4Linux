@@ -1,4 +1,4 @@
-use eframe::egui::{self, Frame, Margin, RichText, Rounding, Vec2};
+use eframe::egui::{self, Pos2, RichText, Vec2};
 use legion_cli::hardware::{
     battery,
     gpu_modes::{self, GpuWorkingMode},
@@ -7,568 +7,457 @@ use legion_cli::hardware::{
 
 use crate::icons::*;
 use crate::telemetry::AppStateSnapshot;
-use crate::theme::*;
-use crate::widgets::{m3_ring_gauge, m3_switch};
+use crate::theme::CARD_RADIUS;
+use crate::widgets::{
+    glass_card, glass_ring_gauge, glass_selectable_card, glass_switch, GlassBatch,
+};
 
 pub fn render_dashboard(
     ui: &mut egui::Ui,
+    batch: &mut GlassBatch<'_>,
     state: &mut AppStateSnapshot,
     notify: &mut impl FnMut(String),
 ) {
-    // ==============================================================================
-    // 1. Material 3 Expressive Hero Card (Asymmetric 32dp Squircle)
-    // ==============================================================================
-    Frame::none()
-        .fill(SURFACE_CONTAINER)
-        .rounding(ROUNDING_SQUIRCLE_XL)
-        .inner_margin(Margin::same(26.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("LENOVO LEGION HARDWARE CONTROL SUITE")
-                            .size(11.0)
-                            .strong()
-                            .color(PRIMARY),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Welcome to Legion Space")
-                            .size(26.0)
-                            .strong()
-                            .color(ON_SURFACE),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("AMD Ryzen 7 7745HX · NVIDIA RTX 5060 Laptop · 32GB DDR5 · Linux Kernel Driver")
-                            .size(13.0)
-                            .color(ON_SURFACE_VARIANT),
-                    );
+    let t = batch.theme;
 
-                    ui.add_space(16.0);
+    // 1. Hero Card (Untinted Crystal + Layered Emblem)
+    glass_card(ui, batch, 22.0, CARD_RADIUS + 4.0, |ui, batch| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("LEGION HARDWARE CONTROL")
+                        .size(11.0)
+                        .strong()
+                        .color(t.ink_muted),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Legion Space")
+                        .size(26.0)
+                        .strong()
+                        .color(t.ink_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&state.fmt.hero_subtitle)
+                        .size(13.0)
+                        .color(t.ink_secondary),
+                );
+                ui.add_space(14.0);
 
-                    // Glanceable Stadium Badges
-                    ui.horizontal(|ui| {
-                        let badges = [
-                            (
-                                format!("{} °C CPU", state.telemetry.cpu_temp_c),
-                                PRIMARY,
-                                1, // CPU temp
-                            ),
-                            (
-                                format!(
-                                    "{} °C GPU",
-                                    state.gpu.as_ref().map(|g| g.current_temp_c).unwrap_or(0)
-                                ),
-                                COLOR_TEAL,
-                                2, // GPU temp
-                            ),
-                            (
-                                format!(
-                                    "{} RPM Fans",
-                                    state
-                                        .fans
-                                        .as_ref()
-                                        .and_then(|f| f.fans.first())
-                                        .map(|f| f.current_rpm)
-                                        .unwrap_or(0)
-                                ),
-                                SECONDARY,
-                                3, // Fan
-                            ),
-                            (
-                                format!(
-                                    "{}% Battery",
-                                    state.battery.as_ref().map(|b| b.capacity_percent).unwrap_or(0)
-                                ),
-                                COLOR_SUCCESS,
-                                4, // Battery
-                            ),
-                        ];
-
-                        for (text, col, icon_type) in badges {
-                            Frame::none()
-                                .fill(SURFACE_CONTAINER_HIGH)
-                                .rounding(ROUNDING_STADIUM)
-                                .inner_margin(Margin::symmetric(14.0, 6.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                                        let p = ui.painter();
-                                        match icon_type {
-                                            1 => draw_icon_thermometer(p, icon_rect, col),
-                                            2 => draw_icon_gpu(p, icon_rect, col),
-                                            3 => draw_icon_fan(p, icon_rect, col),
-                                            _ => draw_icon_battery(p, icon_rect, col, 77.0),
-                                        }
-                                        ui.add_space(2.0);
-                                        ui.label(RichText::new(text).size(12.0).strong().color(col));
-                                    });
-                                });
-                        }
-                    });
+                ui.horizontal_wrapped(|ui| {
+                    let cpu_t = state.telemetry.cpu_temp_c;
+                    let cpu_dot = if cpu_t > 85 {
+                        t.dot_err
+                    } else if cpu_t > 70 {
+                        t.dot_warn
+                    } else {
+                        t.dot_ok
+                    };
+                    let badges = [
+                        (state.fmt.cpu_temp_badge.as_str(), Some(cpu_dot)),
+                        (state.fmt.gpu_temp_badge.as_str(), None),
+                        (state.fmt.fan_rpm_badge.as_str(), None),
+                        (state.fmt.batt_pct_badge.as_str(), Some(t.dot_ok)),
+                    ];
+                    for (txt, dot) in badges {
+                        crate::widgets::glass_pill_badge(ui, batch, txt, dot);
+                        ui.add_space(6.0);
+                    }
                 });
+            });
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Iconic M3 8-Lobe Scalloped Badge with Legion Star
-                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(92.0), egui::Sense::hover());
-                    let p = ui.painter();
-                    let center = badge_rect.center();
-                    draw_scalloped_flower(p, center, 42.0, PRIMARY_CONTAINER);
-                    draw_legion_star(p, center, 28.0, PRIMARY);
-                });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (emblem_rect, _) = ui.allocate_exact_size(Vec2::splat(78.0), egui::Sense::hover());
+                draw_glass_emblem(ui.painter(), emblem_rect.center(), 36.0, t.is_dark_f > 0.5);
             });
         });
+    });
 
-    ui.add_space(20.0);
+    ui.add_space(16.0);
 
-    // ==============================================================================
-    // 2. Thermal Power Profile (Segmented M3 Expressive Cards)
-    // ==============================================================================
-    Frame::none()
-        .fill(SURFACE_CONTAINER_LOW)
-        .rounding(ROUNDING_SQUIRCLE_LG)
-        .inner_margin(Margin::same(20.0))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new("Thermal Power Profile")
-                    .size(17.0)
-                    .strong()
-                    .color(ON_SURFACE),
-            );
-            ui.label(
-                RichText::new("Physical power button LED indicator sync via ACPI platform profile")
-                    .size(12.0)
-                    .color(OUTLINE_MUTED),
-            );
+    // 2. Thermal Power Profile
+    glass_card(ui, batch, 18.0, CARD_RADIUS, |ui, batch| {
+        ui.label(RichText::new("Thermal Power Profile").size(16.0).strong().color(t.ink_primary));
+        ui.label(
+            RichText::new("Synced with ACPI platform profile and power button LED")
+                .size(12.0)
+                .color(t.ink_muted),
+        );
+        ui.add_space(12.0);
 
-            ui.add_space(14.0);
+        let current_mode = state
+            .thermal
+            .as_ref()
+            .map(|th| th.active_mode.as_str())
+            .unwrap_or("balanced");
+        let mut switch_to_profile = None;
 
-            let current_mode = state
-                .thermal
-                .as_ref()
-                .map(|t| t.active_mode.clone())
-                .unwrap_or_else(|| "balanced".to_string());
+        ui.columns(5, |cols| {
+            let profiles = [
+                ("quiet", "Quiet", "50W · Silent", t.dot_quiet, 1),
+                ("balanced", "Balanced", "80W · Adaptive", t.dot_balanced, 2),
+                ("performance", "Performance", "90W · Turbo", t.dot_perf, 3),
+                ("max-power", "Extreme", "100+15W · Max", t.dot_perf, 3),
+                ("custom", "Custom", "100+15W · Tune", t.dot_custom, 4),
+            ];
 
-            let mut switch_to_profile = None;
-
-            ui.columns(4, |cols| {
-                let profiles = [
-                    ("quiet", "Quiet", "Silent Fans · Eco", COLOR_QUIET, 1),
-                    ("balanced", "Balanced", "Adaptive Dynamics", COLOR_BALANCED, 2),
-                    ("performance", "Performance", "Turbo Accelerated", COLOR_PERF, 3),
-                    ("custom", "Custom", "Manual Envelopes", COLOR_CUSTOM, 4),
-                ];
-
-                for (idx, (id, title, desc, col, icon_kind)) in profiles.iter().enumerate() {
-                    let is_active = current_mode == *id;
-
-                    let tile_frame = Frame::none()
-                        .fill(if is_active {
-                            PRIMARY_CONTAINER
-                        } else {
-                            SURFACE_CONTAINER
-                        })
-                        .rounding(Rounding::same(20.0))
-                        .inner_margin(Margin::same(14.0));
-
-                    tile_frame.show(&mut cols[idx], |ui| {
-                        let rect = ui.max_rect();
-                        let sense = ui.interact(
-                            rect,
-                            ui.make_persistent_id(format!("m3_prof_{}", id)),
-                            egui::Sense::click(),
-                        );
-                        if sense.clicked() {
-                            switch_to_profile = Some(*id);
-                        }
-
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
-                                let p = ui.painter();
-                                match icon_kind {
-                                    1 => draw_icon_leaf(p, icon_rect, *col),
-                                    2 => draw_icon_gauge(p, icon_rect, *col),
-                                    3 => draw_icon_flame(p, icon_rect, *col),
-                                    _ => draw_icon_sliders(p, icon_rect, *col),
-                                }
-
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(*title)
-                                        .size(14.0)
-                                        .strong()
-                                        .color(if is_active {
-                                            ON_PRIMARY_CONTAINER
-                                        } else {
-                                            ON_SURFACE
-                                        }),
-                                );
-
+            for (idx, (id, title, desc, dot, icon_kind)) in profiles.iter().enumerate() {
+                let is_active = current_mode == *id;
+                let clicked = glass_selectable_card(
+                    &mut cols[idx],
+                    batch,
+                    format!("lg_prof_{}", id),
+                    is_active,
+                    12.0,
+                    |ui, _batch| {
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(17.0), egui::Sense::hover());
+                            let p = ui.painter();
+                            match icon_kind {
+                                1 => draw_icon_leaf(p, icon_rect, t.glyph_primary),
+                                2 => draw_icon_gauge(p, icon_rect, t.glyph_primary),
+                                3 => draw_icon_flame(p, icon_rect, t.glyph_primary),
+                                _ => draw_icon_sliders(p, icon_rect, t.glyph_primary),
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(*title)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(if is_active { t.ink_primary } else { t.ink_secondary }),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                                 if is_active {
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let (chk_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                                        draw_icon_check(ui.painter(), chk_rect.center(), 12.0, PRIMARY);
-                                    });
+                                    ui.painter().circle_filled(dr.center(), 3.0, *dot);
+                                } else {
+                                    ui.painter().circle_stroke(
+                                        dr.center(),
+                                        2.5,
+                                        egui::Stroke::new(1.0_f32, t.ink_muted),
+                                    );
                                 }
                             });
-
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(*desc).size(11.0).color(OUTLINE_MUTED));
                         });
-                    });
-                }
-            });
-
-            if let Some(target_profile) = switch_to_profile {
-                if let Ok(updated) = thermal::set_thermal_profile(target_profile) {
-                    notify(format!("Switched thermal profile to {}", updated.active_mode));
+                        ui.add_space(5.0);
+                        ui.label(RichText::new(*desc).size(11.0).color(t.ink_muted));
+                    },
+                );
+                if clicked {
+                    switch_to_profile = Some(*id);
                 }
             }
         });
 
-    ui.add_space(20.0);
-
-    // ==============================================================================
-    // 3. Live Hardware Telemetry (Expressive Ring Gauges)
-    // ==============================================================================
-    ui.columns(3, |cols| {
-        // CPU Card
-        Frame::none()
-            .fill(SURFACE_CONTAINER)
-            .rounding(ROUNDING_SQUIRCLE_LG)
-            .inner_margin(Margin::same(20.0))
-            .show(&mut cols[0], |ui| {
-                ui.horizontal(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
-                    draw_icon_thermometer(ui.painter(), icon_rect, PRIMARY);
-                    ui.label(RichText::new("AMD Ryzen CPU").size(14.0).strong().color(PRIMARY));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{:.2} GHz", state.telemetry.cpu_freq_ghz)).size(12.0).strong().color(ON_SURFACE_VARIANT));
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                // Expressive Circular Ring Meter
-                let ratio = (state.telemetry.cpu_usage_pct / 100.0).clamp(0.0, 1.0);
-                let val_str = format!("{:.0}%", state.telemetry.cpu_usage_pct);
-                ui.vertical_centered(|ui| {
-                    m3_ring_gauge(ui, ratio, &val_str, "LOAD", PRIMARY, 44.0);
-                });
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Package Temp").size(12.0).color(OUTLINE_MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let t = state.telemetry.cpu_temp_c;
-                        let col = if t > 85 { COLOR_PERF } else if t > 70 { COLOR_WARNING } else { COLOR_SUCCESS };
-                        ui.label(RichText::new(format!("{} °C", t)).size(12.0).strong().color(col));
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Fan 1 (CPU)").size(12.0).color(OUTLINE_MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let rpm = state.fans.as_ref().and_then(|f| f.fans.first()).map(|f| f.current_rpm).unwrap_or(0);
-                        ui.label(RichText::new(format!("{} RPM", rpm)).size(12.0).strong().color(ON_SURFACE_VARIANT));
-                    });
-                });
-            });
-
-        // RAM Card
-        Frame::none()
-            .fill(SURFACE_CONTAINER)
-            .rounding(ROUNDING_SQUIRCLE_LG)
-            .inner_margin(Margin::same(20.0))
-            .show(&mut cols[1], |ui| {
-                ui.horizontal(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
-                    draw_icon_ram(ui.painter(), icon_rect, SECONDARY);
-                    ui.label(RichText::new("System Memory").size(14.0).strong().color(SECONDARY));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("DDR5").size(12.0).strong().color(ON_SURFACE_VARIANT));
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                let ratio = (state.telemetry.ram_usage_pct / 100.0).clamp(0.0, 1.0);
-                let val_str = format!("{:.0}%", state.telemetry.ram_usage_pct);
-                ui.vertical_centered(|ui| {
-                    m3_ring_gauge(ui, ratio, &val_str, "USED", SECONDARY, 44.0);
-                });
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("In Use").size(12.0).color(OUTLINE_MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{:.1} GB", state.telemetry.ram_used_gb)).size(12.0).strong().color(ON_SURFACE_VARIANT));
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Total RAM").size(12.0).color(OUTLINE_MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{:.1} GB", state.telemetry.ram_total_gb)).size(12.0).strong().color(ON_SURFACE_VARIANT));
-                    });
-                });
-            });
-
-        // GPU Card
-        Frame::none()
-            .fill(SURFACE_CONTAINER)
-            .rounding(ROUNDING_SQUIRCLE_LG)
-            .inner_margin(Margin::same(20.0))
-            .show(&mut cols[2], |ui| {
-                ui.horizontal(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
-                    draw_icon_gpu(ui.painter(), icon_rect, COLOR_TEAL);
-                    ui.label(RichText::new("NVIDIA RTX 5060").size(14.0).strong().color(COLOR_TEAL));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let pwr = state.gpu.as_ref().map(|g| g.power_draw_w).unwrap_or(0.0);
-                        ui.label(RichText::new(format!("{:.1} W", pwr)).size(12.0).strong().color(ON_SURFACE_VARIANT));
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                let temp = state.gpu.as_ref().map(|g| g.current_temp_c).unwrap_or(0);
-                let ratio = (temp as f32 / 100.0).clamp(0.0, 1.0);
-                let val_str = format!("{}°C", temp);
-                ui.vertical_centered(|ui| {
-                    m3_ring_gauge(ui, ratio, &val_str, "TEMP", COLOR_TEAL, 44.0);
-                });
-
-                ui.add_space(12.0);
-                if let Some(g) = &state.gpu {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Graphics Clock").size(12.0).color(OUTLINE_MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} MHz", g.graphics_clock_mhz)).size(12.0).strong().color(ON_SURFACE_VARIANT));
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Fan 2 (GPU)").size(12.0).color(OUTLINE_MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let rpm = state.fans.as_ref().and_then(|f| f.fans.get(1)).map(|f| f.current_rpm).unwrap_or(0);
-                            ui.label(RichText::new(format!("{} RPM", rpm)).size(12.0).strong().color(ON_SURFACE_VARIANT));
-                        });
-                    });
+        if let Some(target_profile) = switch_to_profile {
+            match thermal::set_thermal_profile(target_profile) {
+                Ok(updated) => {
+                    notify(format!("Switched thermal profile to {}", updated.active_mode));
+                    state.thermal = Some(updated);
+                    state.refresh_formatted();
                 }
-            });
+                Err(e) => notify(format!("Error: {}", e)),
+            }
+        }
     });
 
-    ui.add_space(20.0);
+    ui.add_space(16.0);
 
-    // ==============================================================================
-    // 4. GPU Working Mode Quick Selector (Official Legion Space Layout)
-    // ==============================================================================
-    Frame::none()
-        .fill(SURFACE_CONTAINER_LOW)
-        .rounding(ROUNDING_SQUIRCLE_LG)
-        .inner_margin(Margin::same(20.0))
-        .show(ui, |ui| {
+    // 3. Live Hardware Telemetry Ring Gauges
+    ui.columns(3, |cols| {
+        // CPU
+        glass_card(&mut cols[0], batch, 18.0, CARD_RADIUS, |ui, _batch| {
             ui.horizontal(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                draw_icon_gpu(ui.painter(), icon_rect, COLOR_TEAL);
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("GPU Working Mode").size(16.0).strong().color(ON_SURFACE));
-                    ui.label(RichText::new("Dynamic Optimus, Hardware MUX direct, or Eco battery power").size(11.0).color(OUTLINE_MUTED));
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                draw_icon_thermometer(ui.painter(), ir, t.glyph_primary);
+                ui.label(RichText::new("CPU").size(13.5).strong().color(t.ink_primary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(&state.fmt.cpu_freq_str).size(12.0).color(t.ink_secondary));
                 });
             });
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                glass_ring_gauge(
+                    ui,
+                    t,
+                    (state.telemetry.cpu_usage_pct / 100.0).clamp(0.0, 1.0),
+                    &state.fmt.cpu_usage_str,
+                    "LOAD",
+                    42.0,
+                );
+            });
+            ui.add_space(8.0);
+            kv_row(ui, t, "Package Temp", &state.fmt.cpu_temp_str);
+            kv_row(ui, t, "Fan 1 (CPU)", &state.fmt.fan1_rpm_str);
+        });
 
-            ui.add_space(14.0);
+        // RAM
+        glass_card(&mut cols[1], batch, 18.0, CARD_RADIUS, |ui, _batch| {
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                draw_icon_ram(ui.painter(), ir, t.glyph_primary);
+                ui.label(RichText::new("Memory").size(13.5).strong().color(t.ink_primary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("DDR5").size(12.0).color(t.ink_secondary));
+                });
+            });
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                glass_ring_gauge(
+                    ui,
+                    t,
+                    (state.telemetry.ram_usage_pct / 100.0).clamp(0.0, 1.0),
+                    &state.fmt.ram_usage_str,
+                    "USED",
+                    42.0,
+                );
+            });
+            ui.add_space(8.0);
+            kv_row(ui, t, "In Use", &state.fmt.ram_used_str);
+            kv_row(ui, t, "Total RAM", &state.fmt.ram_total_str);
+        });
 
-            let current_gpu_mode = state.gpu_mode.active_mode;
-            let mut switch_gpu = None;
+        // GPU
+        glass_card(&mut cols[2], batch, 18.0, CARD_RADIUS, |ui, _batch| {
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                draw_icon_gpu(ui.painter(), ir, t.glyph_primary);
+                ui.label(RichText::new(&state.fmt.gpu_label).size(13.5).strong().color(t.ink_primary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(&state.fmt.gpu_power_str).size(12.0).color(t.ink_secondary));
+                });
+            });
+            ui.add_space(10.0);
+            let temp = state.gpu.as_ref().map(|g| g.current_temp_c).unwrap_or(0);
+            ui.vertical_centered(|ui| {
+                glass_ring_gauge(
+                    ui,
+                    t,
+                    (temp as f32 / 100.0).clamp(0.0, 1.0),
+                    &state.fmt.gpu_temp_str,
+                    "TEMP",
+                    42.0,
+                );
+            });
+            ui.add_space(8.0);
+            kv_row(ui, t, "Graphics Clock", &state.fmt.gpu_clock_str);
+            kv_row(ui, t, "Fan 2 (GPU)", &state.fmt.fan2_rpm_str);
+        });
+    });
 
-            ui.columns(4, |cols| {
-                let g_modes = [
-                    (GpuWorkingMode::Hybrid, "Hybrid (Optimus)", "Dynamic Switching"),
-                    (GpuWorkingMode::DGpuOnly, "dGPU Mode", "Parade MUX Direct"),
-                    (GpuWorkingMode::IGpuOnly, "Hybrid-iGPU", "Eco Battery Saver"),
-                    (GpuWorkingMode::HybridAuto, "Hybrid-Auto", "AC/DC Dynamic Auto"),
-                ];
+    ui.add_space(16.0);
 
-                for (idx, (m, title, desc)) in g_modes.iter().enumerate() {
-                    let is_active = current_gpu_mode == *m;
-                    let frame = Frame::none()
-                        .fill(if is_active { PRIMARY_CONTAINER } else { SURFACE_CONTAINER })
-                        .rounding(Rounding::same(16.0))
-                        .inner_margin(Margin::symmetric(14.0, 10.0));
+    // 4. GPU Working Mode Quick Selector
+    glass_card(ui, batch, 18.0, CARD_RADIUS, |ui, batch| {
+        ui.horizontal(|ui| {
+            let (ir, _) = ui.allocate_exact_size(Vec2::splat(19.0), egui::Sense::hover());
+            draw_icon_gpu(ui.painter(), ir, t.glyph_primary);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("GPU Working Mode").size(15.5).strong().color(t.ink_primary));
+                ui.label(
+                    RichText::new("Optimus switching, hardware MUX direct, or eco iGPU")
+                        .size(11.5)
+                        .color(t.ink_muted),
+                );
+            });
+        });
+        ui.add_space(12.0);
 
-                    frame.show(&mut cols[idx], |ui| {
-                        let rect = ui.max_rect();
-                        let sense = ui.interact(rect, ui.make_persistent_id(format!("m3_dash_gpu_{:?}", m)), egui::Sense::click());
-                        if sense.clicked() {
-                            switch_gpu = Some(*m);
-                        }
+        let cur = state.gpu_mode.active_mode;
+        let mut switch_gpu = None;
+
+        ui.columns(4, |cols| {
+            let g_modes = [
+                (GpuWorkingMode::Hybrid, "Hybrid (Optimus)", "Dynamic switching"),
+                (GpuWorkingMode::DGpuOnly, "dGPU Mode", "MUX direct"),
+                (GpuWorkingMode::IGpuOnly, "Hybrid-iGPU", "Eco battery saver"),
+                (GpuWorkingMode::HybridAuto, "Hybrid-Auto", "AC/DC dynamic"),
+            ];
+            for (idx, (m, title, desc)) in g_modes.iter().enumerate() {
+                let active = cur == *m;
+                if glass_selectable_card(
+                    &mut cols[idx],
+                    batch,
+                    format!("lg_dash_gpu_{:?}", m),
+                    active,
+                    12.0,
+                    |ui, _batch| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(*title).size(13.0).strong().color(if is_active { ON_PRIMARY_CONTAINER } else { ON_SURFACE }));
-                            if is_active {
+                            ui.label(
+                                RichText::new(*title)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(if active { t.ink_primary } else { t.ink_secondary }),
+                            );
+                            if active {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let (chk_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                                    draw_icon_check(ui.painter(), chk_rect.center(), 10.0, PRIMARY);
+                                    let (cr, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                                    draw_icon_check(ui.painter(), cr.center(), 10.0, t.ink_primary);
                                 });
                             }
                         });
                         ui.add_space(4.0);
-                        ui.label(RichText::new(*desc).size(10.0).color(OUTLINE_MUTED));
-                    });
-                }
-            });
-
-            if let Some(target) = switch_gpu {
-                if let Ok(updated) = gpu_modes::set_gpu_working_mode(target) {
-                    state.gpu_mode = updated.clone();
-                    notify(format!("Switched GPU Mode to {}", updated.active_mode));
+                        ui.label(RichText::new(*desc).size(11.0).color(t.ink_muted));
+                    },
+                ) {
+                    switch_gpu = Some(*m);
                 }
             }
         });
 
-    ui.add_space(20.0);
+        if let Some(target) = switch_gpu {
+            match gpu_modes::set_gpu_working_mode(target) {
+                Ok(updated) => {
+                    state.gpu_mode = updated.clone();
+                    state.refresh_formatted();
+                    notify(format!("Switched GPU Mode to {}", updated.active_mode));
+                }
+                Err(e) => notify(format!("Error: {}", e)),
+            }
+        }
+    });
 
-    // ==============================================================================
-    // 5. Quick Hardware Switches (M3 Stadium Cards)
-    // ==============================================================================
-    Frame::none()
-        .fill(SURFACE_CONTAINER_LOW)
-        .rounding(ROUNDING_SQUIRCLE_LG)
-        .inner_margin(Margin::same(20.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new("Quick Hardware Switches").size(17.0).strong().color(ON_SURFACE));
-            ui.label(RichText::new("Instant toggle switches for battery conservation, rapid charge, USB ports, Fn-lock, and privacy").size(12.0).color(OUTLINE_MUTED));
+    ui.add_space(16.0);
 
-            ui.add_space(16.0);
+    // 5. Quick Hardware Switches
+    glass_card(ui, batch, 18.0, CARD_RADIUS, |ui, batch| {
+        ui.label(RichText::new("Quick Hardware Switches").size(15.5).strong().color(t.ink_primary));
+        ui.label(
+            RichText::new("Conservation, rapid charge, sleep USB, Fn-lock, and camera e-shutter")
+                .size(11.5)
+                .color(t.ink_muted),
+        );
+        ui.add_space(12.0);
 
-            ui.columns(5, |cols| {
-                // Control 1: Battery Conservation
-                Frame::none()
-                    .fill(SURFACE_CONTAINER)
-                    .rounding(Rounding::same(20.0))
-                    .inner_margin(Margin::same(14.0))
-                    .show(&mut cols[0], |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                            draw_icon_battery(ui.painter(), icon_rect, PRIMARY, 80.0);
-                            ui.add_space(2.0);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Conservation").size(13.0).strong().color(ON_SURFACE));
-                                ui.label(RichText::new("80% Cap").size(10.0).color(OUTLINE_MUTED));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let mut cons = state.battery.as_ref().map(|b| b.conservation_mode).unwrap_or(false);
-                                if m3_switch(ui, &mut cons) {
-                                    if battery::set_conservation_mode(cons).is_ok() {
-                                        notify(format!("Conservation: {}", if cons { "Enabled (80%)" } else { "Disabled" }));
-                                    }
-                                }
-                            });
-                        });
-                    });
+        ui.columns(5, |cols| {
+            // Conservation
+            glass_card(&mut cols[0], batch, 12.0, CARD_RADIUS - 2.0, |ui, batch| {
+                quick_switch_header(ui, t, "Conservation", "80% Cap", None, |p, r, c| draw_icon_battery(p, r, c, 80.0));
+                ui.add_space(8.0);
+                let mut cons = state.battery.as_ref().map(|b| b.conservation_mode).unwrap_or(false);
+                if glass_switch(ui, batch, "dash_sw_cons", &mut cons) {
+                    match battery::set_conservation_mode(cons) {
+                        Ok(updated) => {
+                            state.battery = Some(updated);
+                            state.refresh_formatted();
+                            notify(format!("Conservation: {}", if cons { "Enabled (80%)" } else { "Disabled" }));
+                        }
+                        Err(e) => notify(format!("Error: {}", e)),
+                    }
+                }
+            });
 
-                // Control 2: Rapid Charge
-                Frame::none()
-                    .fill(SURFACE_CONTAINER)
-                    .rounding(Rounding::same(20.0))
-                    .inner_margin(Margin::same(14.0))
-                    .show(&mut cols[1], |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                            draw_icon_power(ui.painter(), icon_rect, COLOR_PERF);
-                            ui.add_space(2.0);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Rapid Charge").size(13.0).strong().color(ON_SURFACE));
-                                ui.label(RichText::new("Fast 0-70%").size(10.0).color(OUTLINE_MUTED));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let mut rapid = state.platform.rapid_charge.unwrap_or(false);
-                                if m3_switch(ui, &mut rapid) {
-                                    if platform::set_rapid_charge(rapid).is_ok() {
-                                        notify(format!("Rapid Charge: {}", if rapid { "Enabled" } else { "Disabled" }));
-                                    }
-                                }
-                            });
-                        });
-                    });
+            // Rapid Charge
+            glass_card(&mut cols[1], batch, 12.0, CARD_RADIUS - 2.0, |ui, batch| {
+                quick_switch_header(ui, t, "Rapid Charge", "Fast 0-70%", None, draw_icon_power);
+                ui.add_space(8.0);
+                let mut rapid = state.platform.rapid_charge.unwrap_or(false);
+                if glass_switch(ui, batch, "dash_sw_rapid", &mut rapid) {
+                    match platform::set_rapid_charge(rapid) {
+                        Ok(actual) => {
+                            state.platform.rapid_charge = Some(actual);
+                            state.battery = battery::get_battery_details().ok();
+                            state.refresh_formatted();
+                            notify(format!("Rapid Charge: {}", if actual { "Enabled (Fast)" } else { "Disabled (Standard)" }));
+                        }
+                        Err(e) => notify(format!("Error: {}", e)),
+                    }
+                }
+            });
 
-                // Control 3: Always-On USB
-                Frame::none()
-                    .fill(SURFACE_CONTAINER)
-                    .rounding(Rounding::same(20.0))
-                    .inner_margin(Margin::same(14.0))
-                    .show(&mut cols[2], |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                            draw_icon_power(ui.painter(), icon_rect, SECONDARY);
-                            ui.add_space(2.0);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Sleep USB").size(13.0).strong().color(ON_SURFACE));
-                                ui.label(RichText::new("Charge Port").size(10.0).color(OUTLINE_MUTED));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let mut usb = state.battery.as_ref().and_then(|b| b.usb_charging).unwrap_or(false);
-                                if m3_switch(ui, &mut usb) {
-                                    if battery::set_usb_charging(usb).is_ok() {
-                                        notify(format!("Always-On USB: {}", if usb { "Enabled" } else { "Disabled" }));
-                                    }
-                                }
-                            });
-                        });
-                    });
+            // Sleep USB
+            glass_card(&mut cols[2], batch, 12.0, CARD_RADIUS - 2.0, |ui, batch| {
+                quick_switch_header(ui, t, "Sleep USB", "Charge Port", None, draw_icon_power);
+                ui.add_space(8.0);
+                let mut usb = state.battery.as_ref().and_then(|b| b.usb_charging).unwrap_or(false);
+                if glass_switch(ui, batch, "dash_sw_usb", &mut usb) {
+                    match battery::set_usb_charging(usb) {
+                        Ok(updated) => {
+                            state.battery = Some(updated);
+                            state.refresh_formatted();
+                            notify(format!("Always-On USB: {}", if usb { "Enabled" } else { "Disabled" }));
+                        }
+                        Err(e) => notify(format!("Error: {}", e)),
+                    }
+                }
+            });
 
-                // Control 4: Fn-Lock
-                Frame::none()
-                    .fill(SURFACE_CONTAINER)
-                    .rounding(Rounding::same(20.0))
-                    .inner_margin(Margin::same(14.0))
-                    .show(&mut cols[3], |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                            draw_icon_keyboard(ui.painter(), icon_rect, PRIMARY);
-                            ui.add_space(2.0);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Fn-Lock").size(13.0).strong().color(ON_SURFACE));
-                                ui.label(RichText::new("F1-F12 Keys").size(10.0).color(OUTLINE_MUTED));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let mut fn_l = state.platform.fn_lock.unwrap_or(false);
-                                if m3_switch(ui, &mut fn_l) {
-                                    if platform::set_fn_lock(fn_l).is_ok() {
-                                        notify(format!("Fn-Lock: {}", if fn_l { "Enabled" } else { "Disabled" }));
-                                    }
-                                }
-                            });
-                        });
-                    });
+            // Fn-Lock
+            glass_card(&mut cols[3], batch, 12.0, CARD_RADIUS - 2.0, |ui, batch| {
+                quick_switch_header(ui, t, "Fn-Lock", "F1-F12 Keys", None, draw_icon_keyboard);
+                ui.add_space(8.0);
+                let mut fn_l = state.platform.fn_lock.unwrap_or(false);
+                if glass_switch(ui, batch, "dash_sw_fn", &mut fn_l) {
+                    match platform::set_fn_lock(fn_l) {
+                        Ok(actual) => {
+                            state.platform.fn_lock = Some(actual);
+                            state.refresh_formatted();
+                            notify(format!("Fn-Lock: {}", if actual { "Enabled" } else { "Disabled" }));
+                        }
+                        Err(e) => notify(format!("Error: {}", e)),
+                    }
+                }
+            });
 
-                // Control 5: Camera Hardware E-Shutter
-                Frame::none()
-                    .fill(SURFACE_CONTAINER)
-                    .rounding(Rounding::same(20.0))
-                    .inner_margin(Margin::same(14.0))
-                    .show(&mut cols[4], |ui| {
-                        let cam_on = state.platform.camera_power.unwrap_or(false);
-                        ui.horizontal(|ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                            draw_icon_camera(ui.painter(), icon_rect, if cam_on { COLOR_SUCCESS } else { COLOR_PERF }, cam_on);
-                            ui.add_space(2.0);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("E-Shutter").size(13.0).strong().color(ON_SURFACE));
-                                let status_str = if cam_on { "Open" } else { "Killed" };
-                                ui.label(RichText::new(status_str).size(10.0).color(if cam_on { COLOR_SUCCESS } else { COLOR_PERF }));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let mut cam_state = state.platform.camera_power.unwrap_or(false);
-                                if m3_switch(ui, &mut cam_state) {
-                                    if platform::set_camera_power(cam_state).is_ok() {
-                                        notify(format!("Camera power: {}", if cam_state { "Enabled" } else { "Killed" }));
-                                    }
-                                }
-                            });
-                        });
-                    });
+            // E-Shutter
+            let cam_on = state.platform.camera_power.unwrap_or(false);
+            let cam_dot = Some(if cam_on { t.dot_ok } else { t.dot_err });
+            glass_card(&mut cols[4], batch, 12.0, CARD_RADIUS - 2.0, |ui, batch| {
+                quick_switch_header(
+                    ui,
+                    t,
+                    "E-Shutter",
+                    if cam_on { "Open" } else { "Killed" },
+                    cam_dot,
+                    |p, r, c| draw_icon_camera(p, r, c, cam_on),
+                );
+                ui.add_space(8.0);
+                let mut cam_state = cam_on;
+                if glass_switch(ui, batch, "dash_sw_cam", &mut cam_state) {
+                    match platform::set_camera_power(cam_state) {
+                        Ok(actual) => {
+                            state.platform.camera_power = Some(actual);
+                            state.refresh_formatted();
+                            notify(format!("Camera power: {}", if actual { "Enabled" } else { "Killed" }));
+                        }
+                        Err(e) => notify(format!("Error: {}", e)),
+                    }
+                }
             });
         });
+    });
+}
+
+fn kv_row(ui: &mut egui::Ui, t: crate::theme::GlassTheme, k: &str, v: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(k).size(11.5).color(t.ink_muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(v).size(12.0).strong().color(t.ink_secondary));
+        });
+    });
+}
+
+fn quick_switch_header(
+    ui: &mut egui::Ui,
+    t: crate::theme::GlassTheme,
+    title: &str,
+    sub: &str,
+    dot: Option<egui::Color32>,
+    draw_icon: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) {
+    ui.horizontal(|ui| {
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(17.0), egui::Sense::hover());
+        draw_icon(ui.painter(), ir, t.glyph_primary);
+        if let Some(dcol) = dot {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                ui.painter().circle_filled(Pos2::new(dr.center().x, dr.center().y), 2.8, dcol);
+            });
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(RichText::new(title).size(12.5).strong().color(t.ink_primary));
+    ui.label(RichText::new(sub).size(10.5).color(t.ink_muted));
 }

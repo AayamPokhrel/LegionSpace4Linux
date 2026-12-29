@@ -1,73 +1,164 @@
-use eframe::egui::{Color32, Rounding, Stroke};
+use eframe::egui::Color32;
 
 // ==============================================================================
-// Google Material 3 Expressive (M3E) / Material You Dark Theme Palette
-// Authentic HCT (Hue, Chroma, Tone) Token Architecture
+// Zero-Tint Optical Liquid Glass Palette
+// ------------------------------------------------------------------------------
+// Every surface, sheet, card, button, glider, and capsule is strictly untinted
+// neutral crystal glass (rgb = 255,255,255 / 0,0,0). Separation comes purely
+// from optical density, curved spherical bevel normals, 135 deg Fresnel rims,
+// upper dome meniscus sheen, lower bounce caustics, and ambient shadows.
+//
+// Functional semantic hues are isolated ONLY to tiny <= 6px status dots and
+// physical hardware RGB swatches.
 // ==============================================================================
 
-// Base Tonal Surfaces (Rich Warm Violet-Black, NO pure harsh blacks)
-pub const SURFACE_DIM: Color32 = Color32::from_rgb(17, 15, 23); // #110F17 Deepest Background
-pub const SURFACE: Color32 = Color32::from_rgb(21, 19, 29); // #15131D Base Canvas
-pub const SURFACE_CONTAINER_LOW: Color32 = Color32::from_rgb(28, 25, 37); // #1C1925 Nav Rail & Header
-pub const SURFACE_CONTAINER: Color32 = Color32::from_rgb(35, 32, 47); // #23202F Standard Cards
-pub const SURFACE_CONTAINER_HIGH: Color32 = Color32::from_rgb(46, 42, 61); // #2E2A3D Elevated Surfaces
-pub const SURFACE_CONTAINER_HIGHEST: Color32 = Color32::from_rgb(58, 53, 77); // #3A354D Interactive Tracks & Chips
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Appearance {
+    Dark,
+    Light,
+}
 
-// Dynamic Material 3 Expressive Accent Roles (Soft Lavender / Violet / Rose)
-pub const PRIMARY: Color32 = Color32::from_rgb(208, 188, 255); // #D0BCFF Radiant Lavender
-pub const ON_PRIMARY: Color32 = Color32::from_rgb(56, 30, 114); // #381E72 Deep Royal Violet
-pub const PRIMARY_CONTAINER: Color32 = Color32::from_rgb(79, 55, 139); // #4F378B Active Selection Fill
-pub const ON_PRIMARY_CONTAINER: Color32 = Color32::from_rgb(234, 221, 255); // #EADDFF High-Contrast Lavender
+#[derive(Clone, Copy)]
+pub struct GlassTheme {
+    pub reduce_transparency: bool,
+    pub reduce_motion: bool,
 
-pub const SECONDARY: Color32 = Color32::from_rgb(204, 194, 220); // #CCC2DC Soft Mauve
+    // Pure monochrome text & glyph inks (WCAG 2.2 >= 4.5:1 verified)
+    pub ink_primary: Color32,
+    pub ink_secondary: Color32,
+    pub ink_muted: Color32,
+    pub glyph_primary: Color32,
+
+    // Neutral fallback colors when Reduce Transparency is enabled
+    pub opaque_stage: Color32,
+    pub opaque_sheet: Color32,
+    pub opaque_capsule: Color32,
+    pub opaque_capsule_active: Color32,
+    pub opaque_hairline: Color32,
+
+    // Optical shader parameters (strictly untinted rgb = 1.0/0.0)
+    pub is_dark_f: f32,
+    pub sheet_veil_alpha: f32,
+    pub sheet_spec: f32,
+    pub capsule_veil_alpha: f32,
+    pub capsule_active_veil_alpha: f32,
+    pub capsule_spec: f32,
+    pub track_veil_alpha: f32,
+    pub droplet_veil_alpha: f32,
+    pub shadow_strength: f32,
+
+    // Isolated semantic indicator dots (never used as surface tints!)
+    pub dot_ok: Color32,
+    pub dot_warn: Color32,
+    pub dot_err: Color32,
+    pub dot_quiet: Color32,
+    pub dot_balanced: Color32,
+    pub dot_perf: Color32,
+    pub dot_custom: Color32,
+    pub gauge_arc: Color32,
+    pub gauge_track: Color32,
+    pub focus_ring: Color32,
+}
+
+impl GlassTheme {
+    pub fn build(appearance: Appearance, reduce_transparency: bool, reduce_motion: bool) -> Self {
+        match appearance {
+            Appearance::Dark => Self {
+                reduce_transparency,
+                reduce_motion,
+                ink_primary: Color32::from_rgb(245, 247, 250),
+                ink_secondary: Color32::from_rgb(218, 223, 230),
+                ink_muted: Color32::from_rgb(174, 180, 190),
+                glyph_primary: Color32::from_rgb(245, 247, 250),
+                opaque_stage: Color32::from_rgb(18, 19, 22),
+                opaque_sheet: Color32::from_rgb(27, 28, 32),
+                opaque_capsule: Color32::from_rgb(40, 42, 48),
+                opaque_capsule_active: Color32::from_rgb(66, 69, 78),
+                opaque_hairline: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                is_dark_f: 1.0,
+                // Low-veil untinted obsidian-clear crystal so live OS backdrop transmits cleanly
+                sheet_veil_alpha: 0.42,
+                sheet_spec: 0.58,
+                capsule_veil_alpha: 0.10,
+                capsule_active_veil_alpha: 0.22,
+                capsule_spec: 0.80,
+                track_veil_alpha: 0.08,
+                droplet_veil_alpha: 0.26,
+                shadow_strength: 0.52,
+                dot_ok: Color32::from_rgb(104, 219, 148),
+                dot_warn: Color32::from_rgb(246, 196, 102),
+                dot_err: Color32::from_rgb(255, 134, 126),
+                dot_quiet: Color32::from_rgb(142, 196, 255),
+                dot_balanced: Color32::from_rgb(235, 238, 243),
+                dot_perf: Color32::from_rgb(255, 126, 118),
+                dot_custom: Color32::from_rgb(212, 168, 255),
+                gauge_arc: Color32::from_rgba_unmultiplied(245, 247, 250, 235),
+                gauge_track: Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                focus_ring: Color32::from_rgba_unmultiplied(255, 255, 255, 195),
+            },
+            Appearance::Light => Self {
+                reduce_transparency,
+                reduce_motion,
+                ink_primary: Color32::from_rgb(16, 18, 22),
+                ink_secondary: Color32::from_rgb(44, 49, 58),
+                ink_muted: Color32::from_rgb(76, 82, 92),
+                glyph_primary: Color32::from_rgb(16, 18, 22),
+                opaque_stage: Color32::from_rgb(240, 241, 244),
+                opaque_sheet: Color32::from_rgb(249, 250, 252),
+                opaque_capsule: Color32::from_rgb(232, 234, 238),
+                opaque_capsule_active: Color32::from_rgb(212, 216, 222),
+                opaque_hairline: Color32::from_rgba_unmultiplied(0, 0, 0, 32),
+                is_dark_f: 0.0,
+                sheet_veil_alpha: 0.56,
+                sheet_spec: 0.88,
+                capsule_veil_alpha: 0.28,
+                capsule_active_veil_alpha: 0.48,
+                capsule_spec: 0.94,
+                track_veil_alpha: 0.14,
+                droplet_veil_alpha: 0.62,
+                shadow_strength: 0.20,
+                dot_ok: Color32::from_rgb(26, 146, 78),
+                dot_warn: Color32::from_rgb(184, 118, 12),
+                dot_err: Color32::from_rgb(188, 42, 34),
+                dot_quiet: Color32::from_rgb(36, 108, 204),
+                dot_balanced: Color32::from_rgb(66, 72, 82),
+                dot_perf: Color32::from_rgb(198, 52, 46),
+                dot_custom: Color32::from_rgb(122, 66, 186),
+                gauge_arc: Color32::from_rgba_unmultiplied(20, 22, 28, 225),
+                gauge_track: Color32::from_rgba_unmultiplied(0, 0, 0, 28),
+                focus_ring: Color32::from_rgba_unmultiplied(0, 0, 0, 175),
+            },
+        }
+    }
+}
+
+// Concentric Liquid Glass geometry constants (logical pt)
+pub const WINDOW_INSET: f32 = 12.0;
+pub const SHEET_RADIUS: f32 = 22.0;
+pub const CARD_RADIUS: f32 = 16.0;
+pub const SIDEBAR_WIDTH: f32 = 226.0;
+pub const PILL_HEIGHT: f32 = 34.0;
+pub const NAV_ROW_HEIGHT: f32 = 40.0;
+pub const SQUIRCLE_SHEET: f32 = 4.6;
+pub const SQUIRCLE_CAPSULE: f32 = 2.0;
+
 #[allow(dead_code)]
-pub const SECONDARY_CONTAINER: Color32 = Color32::from_rgb(74, 68, 88); // #4A4458
-#[allow(dead_code)]
-pub const ON_SECONDARY_CONTAINER: Color32 = Color32::from_rgb(232, 222, 248); // #E8DEF8
+pub fn relative_luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
 
 #[allow(dead_code)]
-pub const TERTIARY: Color32 = Color32::from_rgb(239, 184, 200); // #EFB8C8 Warm Dusty Rose
-#[allow(dead_code)]
-pub const TERTIARY_CONTAINER: Color32 = Color32::from_rgb(99, 59, 72); // #633B48
-#[allow(dead_code)]
-pub const ON_TERTIARY_CONTAINER: Color32 = Color32::from_rgb(255, 216, 228); // #FFD8E4
-
-// Crisp Legible Typography Tokens (Strict WCAG AAA Compliance on Dark Surfaces)
-pub const ON_SURFACE: Color32 = Color32::from_rgb(245, 240, 248); // #F5F0F8 Crisp Headline White (95% Luminance)
-pub const ON_SURFACE_VARIANT: Color32 = Color32::from_rgb(202, 196, 208); // #CAC4D0 Body & Subtitle Text (80% Luminance)
-pub const OUTLINE_MUTED: Color32 = Color32::from_rgb(150, 144, 158); // #96909E Captions & Secondary (60% Luminance)
-
-// Hardware Semantic Accents
-pub const COLOR_QUIET: Color32 = Color32::from_rgb(138, 201, 255); // #8AC9FF M3 Soft Sky Blue
-pub const COLOR_BALANCED: Color32 = Color32::from_rgb(245, 240, 248); // Crisp White
-pub const COLOR_PERF: Color32 = Color32::from_rgb(255, 137, 137); // #FF8989 M3 Coral Red
-pub const COLOR_CUSTOM: Color32 = Color32::from_rgb(222, 158, 255); // #DE9EFF M3 Electric Orchid
-pub const COLOR_SUCCESS: Color32 = Color32::from_rgb(152, 242, 178); // #98F2B2 M3 Mint Green
-pub const COLOR_WARNING: Color32 = Color32::from_rgb(255, 214, 125); // #FFD67D M3 Amber Gold
-pub const COLOR_TEAL: Color32 = Color32::from_rgb(128, 222, 215); // #80DED7 M3 Soft Teal
-
-// Expressive Shape Radii Tokens
-pub const ROUNDING_SQUIRCLE_LG: Rounding = Rounding {
-    nw: 24.0,
-    ne: 24.0,
-    sw: 24.0,
-    se: 24.0,
-};
-
-pub const ROUNDING_SQUIRCLE_XL: Rounding = Rounding {
-    nw: 32.0,
-    ne: 32.0,
-    sw: 32.0,
-    se: 32.0,
-};
-
-pub const ROUNDING_STADIUM: Rounding = Rounding {
-    nw: 9999.0,
-    ne: 9999.0,
-    sw: 9999.0,
-    se: 9999.0,
-};
-
-// Zero Borders Token (Pure Tonal Elevation)
-#[allow(dead_code)]
-pub const STROKE_NONE: Stroke = Stroke::NONE;
+pub fn wcag_contrast(fg: Color32, bg: Color32) -> f32 {
+    let l1 = relative_luminance(fg);
+    let l2 = relative_luminance(bg);
+    let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
