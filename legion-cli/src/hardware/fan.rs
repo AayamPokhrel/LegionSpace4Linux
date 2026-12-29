@@ -1,11 +1,9 @@
 use crate::error::{LegionError, Result};
+use crate::hardware::platform::get_vpc_node;
 use crate::hardware::probe::find_lenovo_hwmon;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
-
-const VPC_FAN_MODE_PATH: &str =
-    "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/fan_mode";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SingleFanInfo {
@@ -88,7 +86,7 @@ pub fn get_fan_status() -> Result<FanSystemStatus> {
         is_manual: f2_tgt > 0,
     });
 
-    let vpc_fan_mode = read_u32(VPC_FAN_MODE_PATH);
+    let vpc_fan_mode = get_vpc_node("fan_mode").and_then(|p| read_u32(p));
 
     Ok(FanSystemStatus {
         hwmon_driver,
@@ -99,6 +97,10 @@ pub fn get_fan_status() -> Result<FanSystemStatus> {
 }
 
 pub fn set_fan_target(fan_id: u32, target_rpm: u32) -> Result<()> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_fan_target(fan_id, target_rpm);
+    }
+
     let hwmon_dir = find_lenovo_hwmon().ok_or_else(|| {
         LegionError::DeviceNotFound("No Lenovo HWMON device found".into())
     })?;
@@ -136,12 +138,18 @@ pub fn set_fan_target(fan_id: u32, target_rpm: u32) -> Result<()> {
 }
 
 pub fn set_both_fans(target1: u32, target2: u32) -> Result<FanSystemStatus> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_both_fans(target1, target2);
+    }
     set_fan_target(1, target1)?;
     set_fan_target(2, target2)?;
     get_fan_status()
 }
 
 pub fn set_full_speed() -> Result<FanSystemStatus> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_fan_full();
+    }
     let status = get_fan_status()?;
     let f1_max = status.fans.get(0).map(|f| f.max_rpm).unwrap_or(5100);
     let f2_max = status.fans.get(1).map(|f| f.max_rpm).unwrap_or(5100);
@@ -149,13 +157,17 @@ pub fn set_full_speed() -> Result<FanSystemStatus> {
 }
 
 pub fn set_auto() -> Result<FanSystemStatus> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_fan_auto();
+    }
     set_both_fans(0, 0)
 }
 
 pub fn set_vpc_fan_mode(mode: u32) -> Result<()> {
-    let p = Path::new(VPC_FAN_MODE_PATH);
-    if !p.exists() {
-        return Err(LegionError::UnsupportedFeature("VPC fan_mode interface not found".into()));
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_vpc_fan_mode(mode);
     }
-    write_u32(p, mode)
+    let p = get_vpc_node("fan_mode")
+        .ok_or_else(|| LegionError::UnsupportedFeature("VPC fan_mode interface not found".into()))?;
+    write_u32(&p, mode)
 }

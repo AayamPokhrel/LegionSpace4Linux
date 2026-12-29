@@ -1,12 +1,9 @@
 use crate::error::{LegionError, Result};
+use crate::hardware::platform::get_vpc_node;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-const CONSERVATION_MODE_PATH: &str =
-    "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/conservation_mode";
-const USB_CHARGING_PATH: &str =
-    "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/usb_charging";
 const BAT0_PATH: &str = "/sys/class/power_supply/BAT0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,10 +41,14 @@ pub fn get_battery_details() -> Result<BatteryDetails> {
         return Err(LegionError::DeviceNotFound("BAT0 battery power supply not found".into()));
     }
 
-    let cm_val = read_u32(CONSERVATION_MODE_PATH).unwrap_or(0);
+    let cm_val = get_vpc_node("conservation_mode")
+        .and_then(|p| read_u32(p))
+        .unwrap_or(0);
     let conservation_mode = cm_val == 1;
 
-    let usb_charging = read_u32(USB_CHARGING_PATH).map(|v| v == 1);
+    let usb_charging = get_vpc_node("usb_charging")
+        .and_then(|p| read_u32(p))
+        .map(|v| v == 1);
 
     let capacity_percent = read_u32(bat_dir.join("capacity")).unwrap_or(0);
     let status = read_string(bat_dir.join("status")).unwrap_or_else(|| "Unknown".into());
@@ -84,15 +85,18 @@ pub fn get_battery_details() -> Result<BatteryDetails> {
 }
 
 pub fn set_conservation_mode(enable: bool) -> Result<BatteryDetails> {
-    let p = Path::new(CONSERVATION_MODE_PATH);
-    if !p.exists() {
-        return Err(LegionError::UnsupportedFeature(
-            "Lenovo conservation_mode sysfs interface not found".into(),
-        ));
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_conservation_mode(enable);
     }
 
+    let p = get_vpc_node("conservation_mode").ok_or_else(|| {
+        LegionError::UnsupportedFeature(
+            "Lenovo conservation_mode sysfs interface not found".into(),
+        )
+    })?;
+
     let val = if enable { "1" } else { "0" };
-    fs::write(p, val).map_err(|e| {
+    fs::write(&p, val).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             LegionError::PermissionDenied {
                 path: p.display().to_string(),
@@ -107,15 +111,18 @@ pub fn set_conservation_mode(enable: bool) -> Result<BatteryDetails> {
 }
 
 pub fn set_usb_charging(enable: bool) -> Result<BatteryDetails> {
-    let p = Path::new(USB_CHARGING_PATH);
-    if !p.exists() {
-        return Err(LegionError::UnsupportedFeature(
-            "Lenovo usb_charging sysfs interface not found".into(),
-        ));
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_usb_charging(enable);
     }
 
+    let p = get_vpc_node("usb_charging").ok_or_else(|| {
+        LegionError::UnsupportedFeature(
+            "Lenovo usb_charging sysfs interface not found".into(),
+        )
+    })?;
+
     let val = if enable { "1" } else { "0" };
-    fs::write(p, val).map_err(|e| {
+    fs::write(&p, val).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             LegionError::PermissionDenied {
                 path: p.display().to_string(),

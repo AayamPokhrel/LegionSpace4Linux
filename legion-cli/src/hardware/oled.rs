@@ -31,7 +31,7 @@ impl Default for OledCareSettings {
             default_dark_mode: true,
             lcd_overdrive_enabled: false,
             adaptive_refresh_rate: true,
-            screen_on_seconds: 7200, // 2 hours initial
+            screen_on_seconds: 0,
             last_clean_timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -66,10 +66,19 @@ pub fn save_oled_settings(settings: &OledCareSettings) {
 }
 
 pub fn set_system_dark_mode(enable: bool) -> Result<()> {
-    let mode = if enable { "'prefer-dark'" } else { "'default'" };
-    let _ = Command::new("gsettings")
+    let mode = if enable { "prefer-dark" } else { "default" };
+    let output = Command::new(crate::state::resolve_trusted_bin("gsettings"))
         .args(["set", "org.gnome.desktop.interface", "color-scheme", mode])
-        .status();
+        .output()
+        .map_err(crate::error::LegionError::Io)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(crate::error::LegionError::UnsupportedFeature(format!(
+            "gsettings failed to set color-scheme '{}': {}",
+            mode,
+            stderr.trim()
+        )));
+    }
     Ok(())
 }
 
@@ -105,8 +114,8 @@ pub fn update_oled_settings(
         settings.taskbar_dimming_enabled = td;
     }
     if let Some(dm) = dark_mode {
+        set_system_dark_mode(dm)?;
         settings.default_dark_mode = dm;
-        let _ = set_system_dark_mode(dm);
     }
     if let Some(od) = overdrive {
         settings.lcd_overdrive_enabled = od;

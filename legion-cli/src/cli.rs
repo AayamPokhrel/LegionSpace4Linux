@@ -64,6 +64,27 @@ pub enum Commands {
         about = "Control 4-zone RGB lighting, ACPI backlight, and Fn-Lock"
     )]
     Lighting(LightingCmd),
+
+    #[command(about = "Inspect or re-apply persistent daemon state & external sync status")]
+    State(StateCmd),
+}
+
+// ----------------------------------------------------------------------------
+// State / Persistence Subcommands
+// ----------------------------------------------------------------------------
+#[derive(Args, Debug)]
+pub struct StateCmd {
+    #[command(subcommand)]
+    pub action: Option<StateAction>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StateAction {
+    #[command(about = "Show persisted state and last boot/external sync summary")]
+    Show,
+
+    #[command(about = "Re-apply saved desired settings from legiond")]
+    Reapply,
 }
 
 // ----------------------------------------------------------------------------

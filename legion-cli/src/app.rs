@@ -38,15 +38,11 @@ pub fn run(cli: Cli) {
                 eprintln!();
                 eprintln!("{}", "--- Permission Denied Guidance ---".yellow().bold());
                 eprintln!(
-                    "Writing to '{}' requires elevated privileges or proper udev rules.",
+                    "Access to '{}' requires Polkit authorization via legiond.",
                     path
                 );
-                eprintln!("To grant standard user access without sudo, install the Legion udev rules:");
-                eprintln!("  sudo cp udev/99-lenovo-legion.rules /etc/udev/rules.d/");
-                eprintln!("  sudo udevadm control --reload && sudo udevadm trigger");
-                eprintln!();
-                eprintln!("On NixOS, enable the native Legion module in configuration.nix:");
-                eprintln!("  hardware.lenovo-legion.enable = true;");
+                eprintln!("Ensure the privileged daemon is running:");
+                eprintln!("  sudo systemctl enable --now legiond.service");
                 eprintln!("----------------------------------");
             }
         }
@@ -67,7 +63,56 @@ fn dispatch(cli: &Cli) -> Result<()> {
         Some(Commands::Oled(cmd)) => handle_oled(cmd, cli.json),
         Some(Commands::FnLock(cmd)) => handle_fn_lock(cmd, cli.json),
         Some(Commands::Lighting(cmd)) => handle_lighting(cmd, cli.json),
+        Some(Commands::State(cmd)) => handle_state(cmd, cli.json),
     }
+}
+
+fn handle_state(cmd: &StateCmd, json: bool) -> Result<()> {
+    match &cmd.action {
+        None | Some(StateAction::Show) => {
+            let st = crate::dbus_client::get_sync_state()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&st).unwrap());
+            } else {
+                println!("{}", "Legion Daemon Persistent State:".cyan().bold());
+                println!("  Boot ID:         {}", st.last_boot_id);
+                println!("  Last Sync:       {}", st.last_sync_reason.cyan());
+                if !st.last_sync_details.is_empty() {
+                    println!("  Details:         {}", st.last_sync_details.join("; "));
+                }
+                if let Some(ref p) = st.thermal_profile {
+                    println!("  Profile:         desired={}  hw={}", p.desired, p.last_hw);
+                }
+                if let Some(ref c) = st.conservation_mode {
+                    println!("  Conservation:    desired={}  hw={}", c.desired, c.last_hw);
+                }
+                if let Some(ref r) = st.rapid_charge {
+                    println!("  Rapid Charge:    desired={}  hw={}", r.desired, r.last_hw);
+                }
+                if let Some(ref gm) = st.gpu_mode {
+                    println!("  GPU Mode:        desired={}  ctrl={}  d3cold={}", gm.desired_mode, gm.last_hw_control, gm.last_hw_d3cold);
+                }
+                if let Some(ref f) = st.fans {
+                    println!("  Fans:            manual={}  desired=({},{})  hw=({},{})", f.manual, f.desired_fan1, f.desired_fan2, f.last_hw_fan1_target, f.last_hw_fan2_target);
+                }
+                if !st.custom_attrs.is_empty() {
+                    println!("  Custom Attrs:");
+                    for (k, v) in &st.custom_attrs {
+                        println!("    {:<20} desired={:<4} hw={}", k, v.desired, v.last_hw);
+                    }
+                }
+            }
+        }
+        Some(StateAction::Reapply) => {
+            let notes = crate::dbus_client::reapply_saved()?;
+            if json {
+                println!("{}", notes);
+            } else {
+                println!("{} Re-applied saved settings: {}", "[OK]".green().bold(), notes);
+            }
+        }
+    }
+    Ok(())
 }
 
 // ----------------------------------------------------------------------------
@@ -233,9 +278,11 @@ fn handle_fan(cmd: &FanCmd, json: bool) -> Result<()> {
                 };
                 println!("{}", serde_json::to_string_pretty(&resp).unwrap());
             } else {
+                let max_rpm = status.fans.iter().map(|f| f.max_rpm).max().unwrap_or(5100);
                 println!(
-                    "{} Fans set to maximum rated speed (5100 RPM).",
-                    "[OK]".green().bold()
+                    "{} Fans set to maximum rated speed ({} RPM).",
+                    "[OK]".green().bold(),
+                    max_rpm
                 );
             }
         }
@@ -364,19 +411,19 @@ fn handle_battery(cmd: &BatteryCmd, json: bool) -> Result<()> {
             match state {
                 Some(st) => {
                     let enable = st.is_enabled();
-                    platform::set_rapid_charge(enable)?;
+                    let actual = platform::set_rapid_charge(enable)?;
                     if json {
                         let resp = ActionResponse {
                             success: true,
                             action: "battery_rapid_charge_set",
-                            data: enable,
+                            data: actual,
                         };
                         println!("{}", serde_json::to_string_pretty(&resp).unwrap());
                     } else {
                         println!(
                             "{} Rapid Charge mode set to: {}",
                             "[OK]".green().bold(),
-                            if enable { "Enabled (0-70% in 30 mins)".green() } else { "Disabled".white() }
+                            if actual { "Enabled (Fast charge)".green() } else { "Disabled (Standard)".white() }
                         );
                     }
                 }
@@ -417,12 +464,14 @@ fn handle_custom(cmd: &CustomCmd, json: bool) -> Result<()> {
                         .default_value
                         .map(|d| format!(" (Default: {})", d))
                         .unwrap_or_default();
+                    let ro_tag = if attr.writable { "" } else { " [read-only]" };
                     println!(
-                        "  {:<24} = {:>4}{}{}",
+                        "  {:<24} = {:>4}{}{}{}",
                         attr.name,
                         format!("{}", attr.current_value).cyan().bold(),
                         range,
-                        def.white()
+                        def.white(),
+                        ro_tag.yellow()
                     );
                 }
             }
@@ -443,6 +492,28 @@ fn handle_custom(cmd: &CustomCmd, json: bool) -> Result<()> {
             tgp_offset,
         }) => {
             let mut changes = Vec::new();
+            let has_any = (name.is_some() && value.is_some())
+                || pl1.is_some()
+                || pl2.is_some()
+                || pl3.is_some()
+                || cpu_cl.is_some()
+                || cpu_temp.is_some()
+                || gpu_temp.is_some()
+                || nv_offset.is_some()
+                || tgp_offset.is_some()
+                || ctgp.is_some()
+                || ppab.is_some()
+                || cpu_boost.is_some();
+
+            if !has_any {
+                return Err(LegionError::InvalidValue(
+                    "No attribute options provided. Use --name and --value, or --pl1, --pl2, --pl3, --cpu-cl, --cpu-temp, --gpu-temp, --nv-offset, --ctgp, --ppab, etc."
+                        .into(),
+                ));
+            }
+
+            // Firmware tuning attributes return EBUSY unless platform_profile is 'custom'
+            custom_mode::ensure_custom_mode()?;
 
             if let (Some(n), Some(v)) = (name, value) {
                 custom_mode::set_firmware_attribute(n, *v)?;
@@ -537,8 +608,16 @@ fn handle_gpu(cmd: &GpuCmd, json: bool) -> Result<()> {
                         telem.current_temp_c, telem.target_temp_c
                     );
                     println!(
-                        "  Power Draw:         {:.2} W (TGP Limit: {:.1} W, Max: {:.1} W)",
+                        "  Power Draw:         {:.2} W (Enforced: {:.1} W, Max: {:.1} W)",
                         telem.power_draw_w, telem.power_limit_w, telem.max_power_limit_w
+                    );
+                    println!(
+                        "  nvidia-powerd:      {}",
+                        if telem.powerd_active {
+                            "Active (Dynamic Boost enabled)".green().bold()
+                        } else {
+                            "INACTIVE (GPU capped at ~50 W)".red().bold()
+                        }
                     );
                     println!(
                         "  Graphics Clock:     {} MHz (Max: {} MHz)",
@@ -571,17 +650,21 @@ fn handle_gpu(cmd: &GpuCmd, json: bool) -> Result<()> {
             ppab,
             cpu_boost,
         }) => {
-            gpu::set_gpu_tuning_settings(*power_limit, *gpu_temp, *ac_offset, *ctgp, *ppab, *cpu_boost)?;
+            let messages = gpu::set_gpu_tuning_settings(*power_limit, *gpu_temp, *ac_offset, *ctgp, *ppab, *cpu_boost)?;
             let telem = gpu::get_gpu_telemetry()?;
             if json {
-                let resp = ActionResponse {
-                    success: true,
-                    action: "gpu_tuning_set",
-                    data: &telem,
-                };
+                let resp = serde_json::json!({
+                    "success": true,
+                    "action": "gpu_tuning_set",
+                    "messages": messages,
+                    "data": &telem,
+                });
                 println!("{}", serde_json::to_string_pretty(&resp).unwrap());
             } else {
-                println!("{} Updated GPU tuning parameters successfully.", "[OK]".green().bold());
+                println!("{} Updated GPU tuning parameters:", "[OK]".green().bold());
+                for msg in messages {
+                    println!("  {}", msg);
+                }
             }
         }
         Some(GpuAction::LockClocks { min, max }) => {
@@ -835,9 +918,9 @@ fn handle_lighting(cmd: &LightingCmd, json: bool) -> Result<()> {
                 println!(
                     "  Write Permissions: {}",
                     if status.can_write_hid {
-                        "Granted (Ready for RGB control)".green().bold()
+                        "Granted (via legiond + Polkit)".green().bold()
                     } else {
-                        "Restricted (Install udev rules for unprivileged access)".yellow()
+                        "Restricted (Start legiond.service for safe unprivileged access)".yellow()
                     }
                 );
             }

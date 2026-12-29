@@ -69,39 +69,27 @@ pub struct GpuConfigFile {
 }
 
 pub fn get_config_dir() -> PathBuf {
-    if let Ok(sudo_user) = std::env::var("SUDO_USER") {
-        if !sudo_user.is_empty() && sudo_user != "root" {
-            let user_home = PathBuf::from(format!("/home/{}", sudo_user));
-            if user_home.exists() {
-                return user_home.join(".config").join("legionspace");
-            }
-        }
-    }
+    // Security (C4): never construct /home/{SUDO_USER} directly.
+    // Use XDG_CONFIG_HOME (if absolute) or HOME of the invoking user.
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
         let p = PathBuf::from(xdg);
-        if p.is_absolute() {
+        if p.is_absolute() && !p.to_string_lossy().contains("..") {
             return p.join("legionspace");
         }
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".config").join("legionspace");
-    }
-    PathBuf::from("/etc/legionspace")
-}
-
-#[cfg(unix)]
-pub fn fix_file_owner<P: AsRef<Path>>(path: P) {
-    use std::os::unix::ffi::OsStrExt;
-    if let (Ok(uid_s), Ok(gid_s)) = (std::env::var("SUDO_UID"), std::env::var("SUDO_GID")) {
-        if let (Ok(uid), Ok(gid)) = (uid_s.parse::<u32>(), gid_s.parse::<u32>()) {
-            if let Ok(c_path) = std::ffi::CString::new(path.as_ref().as_os_str().as_bytes()) {
-                unsafe {
-                    libc::chown(c_path.as_ptr(), uid, gid);
-                }
-            }
+        let p = PathBuf::from(home);
+        if p.is_absolute() {
+            return p.join(".config").join("legionspace");
         }
     }
+    PathBuf::from("/tmp/legionspace-config")
 }
+
+/// No-op: privileged daemon owns /var/lib/legiond (0600 root:root) and user apps
+/// run unprivileged, so path-based chown via SUDO_UID/SUDO_GID is no longer used (C4).
+#[cfg(unix)]
+pub fn fix_file_owner<P: AsRef<Path>>(_path: P) {}
 
 pub fn is_ac_connected() -> bool {
     let adp_paths = [
@@ -109,14 +97,32 @@ pub fn is_ac_connected() -> bool {
         "/sys/class/power_supply/ADP1/online",
         "/sys/class/power_supply/AC/online",
     ];
+    let mut found_any = false;
     for p in adp_paths {
         if let Ok(val) = fs::read_to_string(p) {
+            found_any = true;
             if val.trim() == "1" {
                 return true;
             }
         }
     }
-    true
+    if found_any {
+        return false;
+    }
+    // Fallback: scan /sys/class/power_supply for any Mains adapter
+    if let Ok(entries) = fs::read_dir("/sys/class/power_supply") {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if let Ok(t) = fs::read_to_string(dir.join("type")) {
+                if t.trim() == "Mains" {
+                    if let Ok(val) = fs::read_to_string(dir.join("online")) {
+                        return val.trim() == "1";
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 pub fn load_gpu_config() -> GpuConfigFile {
@@ -196,18 +202,33 @@ pub fn get_gpu_runtime_pm_state() -> String {
 }
 
 pub fn get_mux_status() -> String {
-    // Check if internal panel is currently connected to NVIDIA dGPU (eDP-2) or AMD iGPU (eDP-1)
-    let nvidia_edp = "/sys/class/drm/card1-eDP-2/status";
-    let amd_edp = "/sys/class/drm/card2-eDP-1/status";
-
-    if let Ok(s) = fs::read_to_string(nvidia_edp) {
-        if s.trim() == "connected" {
-            return "Discrete dGPU (Parade PS8371 MUX switched to RTX 5060)".to_string();
-        }
-    }
-    if let Ok(s) = fs::read_to_string(amd_edp) {
-        if s.trim() == "connected" {
-            return "Dynamic Display Switch (AMD Raphael iGPU driving panel)".to_string();
+    // Dynamically scan /sys/class/drm/card*-eDP-* and inspect the owning PCI GPU vendor
+    // (0x10de = NVIDIA dGPU, 0x1002 = AMD iGPU, 0x8086 = Intel iGPU).
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.contains("-eDP-") {
+                continue;
+            }
+            let path = entry.path();
+            let status = fs::read_to_string(path.join("status"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if status != "connected" {
+                continue;
+            }
+            if let Some(card_name) = name.split('-').next() {
+                let vendor = fs::read_to_string(format!("/sys/class/drm/{}/device/vendor", card_name))
+                    .map(|s| s.trim().to_lowercase())
+                    .unwrap_or_default();
+                if vendor == "0x10de" {
+                    return format!("Discrete dGPU driving internal panel ({})", name);
+                } else if vendor == "0x1002" {
+                    return format!("Dynamic Display Switch (AMD iGPU driving {})", name);
+                } else if vendor == "0x8086" {
+                    return format!("Dynamic Display Switch (Intel iGPU driving {})", name);
+                }
+            }
         }
     }
     "Advanced Optimus (Dynamic DDS)".to_string()
@@ -215,7 +236,10 @@ pub fn get_mux_status() -> String {
 
 pub fn get_gpu_processes() -> Vec<GpuProcessInfo> {
     let mut procs = Vec::new();
-    let output = Command::new("nvidia-smi")
+    let mut seen_pids = std::collections::HashSet::new();
+
+    // 1. Compute processes (exact VRAM via CSV)
+    let output = Command::new(crate::state::resolve_trusted_bin("nvidia-smi"))
         .args([
             "--query-compute-apps=pid,process_name,used_gpu_memory",
             "--format=csv,noheader,nounits",
@@ -228,6 +252,7 @@ pub fn get_gpu_processes() -> Vec<GpuProcessInfo> {
             let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
             if parts.len() >= 3 {
                 if let (Ok(pid), Ok(mem)) = (parts[0].parse::<u32>(), parts[2].parse::<u64>()) {
+                    seen_pids.insert(pid);
                     procs.push(GpuProcessInfo {
                         pid,
                         name: parts[1].to_string(),
@@ -237,11 +262,46 @@ pub fn get_gpu_processes() -> Vec<GpuProcessInfo> {
             }
         }
     }
+
+    // 2. Graphics + compute processes via `nvidia-smi pmon -c 1`
+    if let Ok(out) = Command::new(crate::state::resolve_trusted_bin("nvidia-smi"))
+        .args(["pmon", "-c", "1"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = trimmed.split_whitespace().collect();
+                if cols.len() >= 10 {
+                    if let Ok(pid) = cols[1].parse::<u32>() {
+                        if seen_pids.insert(pid) {
+                            let proc_name = cols[9].to_string();
+                            procs.push(GpuProcessInfo {
+                                pid,
+                                name: format!("{} [{}]", proc_name, cols[2]),
+                                used_memory_mib: 0,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     procs
 }
 
-fn prepare_nvidia_settings_command() -> Command {
-    let mut cmd = Command::new("nvidia-settings");
+fn prepare_nvidia_settings_command() -> Option<Command> {
+    // Security (C5): never invoke nvidia-settings with untrusted Xauthority as root.
+    if unsafe { libc::geteuid() == 0 } {
+        return None;
+    }
+
+    let mut cmd = Command::new(crate::state::resolve_trusted_bin("nvidia-settings"));
 
     if let Ok(disp) = std::env::var("DISPLAY") {
         cmd.env("DISPLAY", disp);
@@ -250,7 +310,10 @@ fn prepare_nvidia_settings_command() -> Command {
     }
 
     if let Ok(xauth) = std::env::var("XAUTHORITY") {
-        cmd.env("XAUTHORITY", xauth);
+        let p = Path::new(&xauth);
+        if p.is_file() {
+            cmd.env("XAUTHORITY", p);
+        }
     } else {
         let uid = unsafe { libc::getuid() };
         let run_user = format!("/run/user/{}", uid);
@@ -258,30 +321,38 @@ fn prepare_nvidia_settings_command() -> Command {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let s = name.to_string_lossy();
-                if s.starts_with(".mutter-Xwaylandauth") || s.starts_with("Xauthority") {
-                    cmd.env("XAUTHORITY", entry.path());
-                    break;
+                if !(s.starts_with(".mutter-Xwaylandauth") || s.starts_with("Xauthority")) {
+                    continue;
+                }
+                let path = entry.path();
+                if let Ok(meta) = fs::symlink_metadata(&path) {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.file_type().is_file() && meta.uid() == uid {
+                        cmd.env("XAUTHORITY", path);
+                        break;
+                    }
                 }
             }
         }
     }
 
-    cmd
+    Some(cmd)
 }
 
 pub fn get_powermizer_mode() -> Option<u32> {
-    let mut cmd = prepare_nvidia_settings_command();
-    cmd.args(["-q", "GPUPowerMizerMode"]);
+    if let Some(mut cmd) = prepare_nvidia_settings_command() {
+        cmd.args(["-q", "GPUPowerMizerMode"]);
 
-    if let Ok(output) = cmd.output() {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                if line.contains("Attribute 'GPUPowerMizerMode'") {
-                    if let Some(pos) = line.find("): ") {
-                        let val_str = &line[pos + 3..].trim_end_matches('.');
-                        if let Ok(val) = val_str.trim().parse::<u32>() {
-                            return Some(val);
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                for line in text.lines() {
+                    if line.contains("Attribute 'GPUPowerMizerMode'") {
+                        if let Some(pos) = line.find("): ") {
+                            let val_str = &line[pos + 3..].trim_end_matches('.');
+                            if let Ok(val) = val_str.trim().parse::<u32>() {
+                                return Some(val);
+                            }
                         }
                     }
                 }
@@ -294,19 +365,44 @@ pub fn get_powermizer_mode() -> Option<u32> {
 }
 
 pub fn set_powermizer_mode(mode: u32) -> Result<()> {
+    if mode > 2 {
+        return Err(LegionError::InvalidValue(format!(
+            "Invalid PowerMizer mode {}. Valid values: 0 (Adaptive), 1 (Prefer Maximum Performance), 2 (Auto)",
+            mode
+        )));
+    }
     // Always persist the user's selected PowerMizer mode
     save_powermizer_mode(mode);
 
-    // Attempt to apply via nvidia-settings if driver/display is reachable
-    let mut cmd = prepare_nvidia_settings_command();
+    let mut cmd = prepare_nvidia_settings_command().ok_or_else(|| {
+        LegionError::UnsupportedFeature(
+            "PowerMizer (nvidia-settings) must be run inside the user's graphical session, not as root."
+                .into(),
+        )
+    })?;
     cmd.args(["-a", &format!("[gpu:0]/GPUPowerMizerMode={}", mode)]);
 
-    let _ = cmd.status();
+    let output = cmd.output().map_err(LegionError::Io)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(LegionError::UnsupportedFeature(format!(
+            "nvidia-settings failed to apply GPUPowerMizerMode={}: {} {}",
+            mode,
+            stderr.trim(),
+            stdout.trim()
+        )));
+    }
     Ok(())
 }
 
 pub fn get_gpu_mode_status() -> GpuModeStatus {
-    let active_mode = get_saved_gpu_mode();
+    // Prefer daemon's synchronized mode when available so external/reboot sync reflects immediately
+    let active_mode = crate::dbus_client::get_sync_state()
+        .ok()
+        .and_then(|s| s.gpu_mode)
+        .and_then(|gm| gm.desired_mode.parse::<GpuWorkingMode>().ok())
+        .unwrap_or_else(get_saved_gpu_mode);
     let mux_status = get_mux_status();
     let dgpu_power_state = get_gpu_runtime_pm_state();
     let powermizer_mode = get_powermizer_mode();
@@ -323,43 +419,87 @@ pub fn get_gpu_mode_status() -> GpuModeStatus {
     }
 }
 
-pub fn set_gpu_working_mode(mode: GpuWorkingMode) -> Result<GpuModeStatus> {
+pub fn read_nvidia_pm_pair() -> (Option<String>, Option<String>) {
+    let pci = get_nvidia_pci_dir();
+    let ctrl = fs::read_to_string(pci.join("power/control"))
+        .ok()
+        .map(|s| s.trim().to_string());
+    let d3 = fs::read_to_string(pci.join("d3cold_allowed"))
+        .ok()
+        .map(|s| s.trim().to_string());
+    (ctrl, d3)
+}
+
+/// Apply only root-level PCI runtime PM / D3cold knobs (used by `legiond`).
+pub fn set_gpu_working_mode_sysfs_only(mode: GpuWorkingMode) -> Result<(String, String)> {
     let pci = get_nvidia_pci_dir();
     let control_path = pci.join("power/control");
     let d3cold_path = pci.join("d3cold_allowed");
 
-    match mode {
-        GpuWorkingMode::Hybrid => {
-            // Enable PCI runtime PM auto for dynamic on-demand usage
-            let _ = fs::write(&control_path, "auto");
-            let _ = fs::write(&d3cold_path, "1");
-            let _ = set_powermizer_mode(0); // Adaptive
-        }
-        GpuWorkingMode::DGpuOnly => {
-            // Force dGPU power on
-            let _ = fs::write(&control_path, "on");
-            let _ = fs::write(&d3cold_path, "0");
-            let _ = set_powermizer_mode(1); // Prefer Maximum Performance
-        }
-        GpuWorkingMode::IGpuOnly => {
-            // Suspend NVIDIA GPU into D3cold: set power control to auto
-            let _ = fs::write(&control_path, "auto");
-            let _ = fs::write(&d3cold_path, "1");
-            let _ = set_powermizer_mode(0); // Adaptive
-        }
+    let (ctrl_val, d3_val) = match mode {
+        GpuWorkingMode::Hybrid | GpuWorkingMode::IGpuOnly => ("auto", "1"),
+        GpuWorkingMode::DGpuOnly => ("on", "0"),
         GpuWorkingMode::HybridAuto => {
-            let ac = is_ac_connected();
-            if ac {
-                let _ = fs::write(&control_path, "auto");
-                let _ = fs::write(&d3cold_path, "1");
-                let _ = set_powermizer_mode(0);
+            if is_ac_connected() {
+                ("on", "0")
             } else {
-                let _ = fs::write(&control_path, "auto");
-                let _ = fs::write(&d3cold_path, "1");
+                ("auto", "1")
             }
         }
+    };
+
+    write_sysfs_checked(&control_path, ctrl_val)?;
+    write_sysfs_checked(&d3cold_path, d3_val)?;
+    Ok((ctrl_val.to_string(), d3_val.to_string()))
+}
+
+fn write_sysfs_checked(path: &Path, val: &str) -> Result<()> {
+    if !path.exists() {
+        return Err(LegionError::UnsupportedFeature(format!(
+            "Sysfs path '{}' does not exist",
+            path.display()
+        )));
+    }
+    fs::write(path, val).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            LegionError::PermissionDenied {
+                path: path.display().to_string(),
+                action: "write",
+            }
+        } else {
+            LegionError::Io(e)
+        }
+    })
+}
+
+pub fn set_gpu_working_mode(mode: GpuWorkingMode) -> Result<GpuModeStatus> {
+    let mode_key = match mode {
+        GpuWorkingMode::Hybrid => "hybrid",
+        GpuWorkingMode::DGpuOnly => "dgpu",
+        GpuWorkingMode::IGpuOnly => "igpu",
+        GpuWorkingMode::HybridAuto => "auto",
+    };
+
+    let target_pm = match mode {
+        GpuWorkingMode::DGpuOnly => 1,
+        GpuWorkingMode::Hybrid | GpuWorkingMode::IGpuOnly => 0,
+        GpuWorkingMode::HybridAuto => {
+            if is_ac_connected() { 1 } else { 0 }
+        }
+    };
+
+    if crate::dbus_client::should_use_daemon() {
+        let mut status = crate::dbus_client::set_gpu_working_mode(mode_key)?;
+        save_gpu_mode(mode);
+        let _ = set_powermizer_mode(target_pm);
+        status.powermizer_mode = get_powermizer_mode();
+        return Ok(status);
     }
 
+    set_gpu_working_mode_sysfs_only(mode)?;
+    if unsafe { libc::geteuid() != 0 } {
+        let _ = set_powermizer_mode(target_pm);
+    }
     save_gpu_mode(mode);
     Ok(get_gpu_mode_status())
 }

@@ -165,9 +165,8 @@ pub fn probe_fans() -> Option<FanProbe> {
     let fan2_max = read_sysfs_u32(hwmon_dir.join("fan2_max"));
     let fan2_target = read_sysfs_u32(hwmon_dir.join("fan2_target"));
 
-    let vpc_fan_mode = read_sysfs_u32(
-        "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/fan_mode",
-    );
+    let vpc_fan_mode = crate::hardware::platform::get_vpc_node("fan_mode")
+        .and_then(|p| read_sysfs_u32(p));
 
     Some(FanProbe {
         hwmon_name: name,
@@ -220,10 +219,9 @@ pub fn probe_battery() -> BatteryProbe {
         .and_then(|s| s.parse::<f64>().ok())
         .map(|uw| uw / 1_000_000.0);
 
-    let conservation_mode = read_sysfs_u32(
-        "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/conservation_mode",
-    )
-    .map(|v| v == 1);
+    let conservation_mode = crate::hardware::platform::get_vpc_node("conservation_mode")
+        .and_then(|p| read_sysfs_u32(p))
+        .map(|v| v == 1);
 
     BatteryProbe {
         present: true,
@@ -247,23 +245,20 @@ pub fn probe_rgb() -> RgbControllerProbe {
         for entry in entries.flatten() {
             let path = entry.path();
             let dev_link = path.join("device");
-            if let Ok(target) = fs::read_link(&dev_link) {
+            if let Ok(target) = fs::canonicalize(&dev_link) {
                 let target_str = target.to_string_lossy();
-                if target_str.contains("048D:C195") || target_str.contains("048d:c195") {
+                // Interface :1.0 is the vendor 0xCC RGB report interface (:1.1 is LampArray)
+                if (target_str.contains("048D:C195") || target_str.contains("048d:c195"))
+                    && target_str.contains(":1.0")
+                {
                     let node_name = entry.file_name().to_string_lossy().to_string();
                     let dev_node = format!("/dev/{}", node_name);
                     
-                    // Check write permission
-                    if let Ok(meta) = fs::metadata(&dev_node) {
-                        use std::os::unix::fs::PermissionsExt;
-                        let mode = meta.permissions().mode();
-                        // check if user or world writable
-                        if (mode & 0o002) != 0 || (mode & 0o020) != 0 || (mode & 0o200) != 0 {
-                            // try opening for write
-                            if std::fs::OpenOptions::new().write(true).open(&dev_node).is_ok() {
-                                can_write = true;
-                            }
-                        }
+                    // Check write permission (direct root/owner write OR via legiond + Polkit)
+                    if std::fs::OpenOptions::new().write(true).open(&dev_node).is_ok()
+                        || crate::dbus_client::is_available()
+                    {
+                        can_write = true;
                     }
                     hidraw_nodes.push(dev_node);
                 }
@@ -273,13 +268,14 @@ pub fn probe_rgb() -> RgbControllerProbe {
 
     let detected = !hidraw_nodes.is_empty();
 
-    let acpi_kbd_backlight = read_sysfs_u32(
-        "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/leds/platform::kbd_backlight/brightness",
-    );
-    let fn_lock = read_sysfs_u32(
-        "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/fn_lock",
-    )
-    .map(|v| v == 1);
+    let acpi_kbd_backlight = read_sysfs_u32("/sys/class/leds/platform::kbd_backlight/brightness")
+        .or_else(|| {
+            crate::hardware::platform::get_vpc_node("leds/platform::kbd_backlight/brightness")
+                .and_then(|p| read_sysfs_u32(p))
+        });
+    let fn_lock = crate::hardware::platform::get_vpc_node("fn_lock")
+        .and_then(|p| read_sysfs_u32(p))
+        .map(|v| v == 1);
 
     RgbControllerProbe {
         detected,

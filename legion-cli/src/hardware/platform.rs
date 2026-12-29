@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 const VPC_PATH: &str = "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00";
 
-fn get_vpc_node(name: &str) -> Option<PathBuf> {
+pub fn get_vpc_node(name: &str) -> Option<PathBuf> {
     let p = Path::new(VPC_PATH).join(name);
     if p.exists() {
         return Some(p);
@@ -21,22 +21,40 @@ fn get_vpc_node(name: &str) -> Option<PathBuf> {
 }
 
 /// Find the USB device directory for the integrated camera (e.g. /sys/bus/usb/devices/5-1)
+/// Security (C9): verifies exact Lenovo integrated camera PID (174f:11b5) or USB Video class (0x0e).
 fn find_camera_usb_path() -> Option<PathBuf> {
-    if let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if let Ok(vendor) = fs::read_to_string(p.join("idVendor")) {
-                let v = vendor.trim();
-                // Known Lenovo camera vendors: 174f (Realtek/Sunplus), 13d3, 04f2 (Chicony), 0408 (Quanta)
-                if v == "174f" || v == "13d3" || v == "04f2" || v == "0408" {
-                    if p.join("authorized").exists() {
-                        return Some(p);
+    let entries = fs::read_dir("/sys/bus/usb/devices").ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.join("authorized").exists() {
+            continue;
+        }
+        let vendor = fs::read_to_string(p.join("idVendor"))
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+        let product_id = fs::read_to_string(p.join("idProduct"))
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+
+        // Exact known integrated camera match
+        if vendor == "174f" && product_id == "11b5" {
+            return Some(p);
+        }
+
+        // Otherwise require a known camera vendor AND a child interface with USB Video class 0e
+        if matches!(vendor.as_str(), "174f" | "13d3" | "04f2" | "0408") {
+            let dir_name = entry.file_name().to_string_lossy().to_string();
+            let prefix = format!("{}:", dir_name);
+            if let Ok(all) = fs::read_dir("/sys/bus/usb/devices") {
+                for iface in all.flatten() {
+                    let iname = iface.file_name().to_string_lossy().to_string();
+                    if iname.starts_with(&prefix) {
+                        if let Ok(cls) = fs::read_to_string(iface.path().join("bInterfaceClass")) {
+                            if cls.trim() == "0e" {
+                                return Some(p);
+                            }
+                        }
                     }
-                }
-            }
-            if let Ok(prod) = fs::read_to_string(p.join("product")) {
-                if prod.to_lowercase().contains("camera") && p.join("authorized").exists() {
-                    return Some(p);
                 }
             }
         }
@@ -92,24 +110,65 @@ pub fn get_platform_features() -> PlatformFeatures {
 }
 
 pub fn set_fn_lock(enable: bool) -> Result<bool> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_fn_lock(enable);
+    }
+
     let node = get_vpc_node("fn_lock")
         .ok_or_else(|| LegionError::UnsupportedFeature("VPC fn_lock not found".into()))?;
-    fs::write(node, if enable { "1" } else { "0" }).map_err(LegionError::Io)?;
+    fs::write(&node, if enable { "1" } else { "0" }).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            LegionError::PermissionDenied {
+                path: node.display().to_string(),
+                action: "write",
+            }
+        } else {
+            LegionError::Io(e)
+        }
+    })?;
     Ok(enable)
 }
 
 pub fn get_rapid_charge() -> bool {
     if let Ok(types) = fs::read_to_string("/sys/class/power_supply/BAT0/charge_types") {
-        return types.contains("[Fast]") || types.contains("Fast");
+        // Sysfs format is e.g. "Fast Standard [Long_Life]"; only the bracketed token is active.
+        return types.split_whitespace().any(|tok| tok == "[Fast]");
     }
     false
 }
 
 pub fn set_rapid_charge(enable: bool) -> Result<bool> {
-    let path = "/sys/class/power_supply/BAT0/charge_types";
-    let val = if enable { "Fast" } else { "Normal" };
-    let _ = fs::write(path, val);
-    Ok(enable)
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_rapid_charge(enable);
+    }
+
+    let path = Path::new("/sys/class/power_supply/BAT0/charge_types");
+    if !path.exists() {
+        return Err(LegionError::UnsupportedFeature(
+            "BAT0 charge_types interface not found".into(),
+        ));
+    }
+
+    let available = fs::read_to_string(path).unwrap_or_default();
+    let val = if enable {
+        "Fast"
+    } else if available.contains("Standard") {
+        "Standard"
+    } else {
+        "Normal"
+    };
+
+    fs::write(path, val).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            LegionError::PermissionDenied {
+                path: path.display().to_string(),
+                action: "write",
+            }
+        } else {
+            LegionError::Io(e)
+        }
+    })?;
+    Ok(get_rapid_charge())
 }
 
 pub fn get_camera_power() -> Result<bool> {
@@ -165,6 +224,10 @@ pub fn get_camera_power() -> Result<bool> {
 }
 
 pub fn set_camera_power(enable: bool) -> Result<bool> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_camera_power(enable);
+    }
+
     let mut modified = false;
 
     // 1. Set USB authorized state if available

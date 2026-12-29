@@ -100,8 +100,16 @@ pub fn print_full_status(status: &LegionFullStatus) {
                 g.target_temp_c
             );
             println!(
-                "  Power Draw:        {:.2} W (TGP Limit: {:.1} W, Range: {:.1} - {:.1} W)",
+                "  Power Draw:        {:.2} W (Enforced: {:.1} W, Range: {:.1} - {:.1} W)",
                 g.power_draw_w, g.power_limit_w, g.min_power_limit_w, g.max_power_limit_w
+            );
+            println!(
+                "  nvidia-powerd:     {}",
+                if g.powerd_active {
+                    "Active (Dynamic Boost enabled)".green().bold()
+                } else {
+                    "INACTIVE (GPU capped at ~50 W! Run: sudo systemctl enable --now nvidia-powerd)".red().bold()
+                }
             );
             println!(
                 "  Graphics Clock:    {} MHz (Max: {} MHz)",
@@ -155,6 +163,9 @@ pub fn print_full_status(status: &LegionFullStatus) {
         if let Some(usb) = b.usb_charging {
             println!("  Always-On USB:     {}", if usb { "Enabled".green() } else { "Disabled".white() });
         }
+        if let Some(rapid) = status.platform.rapid_charge {
+            println!("  Rapid Charge:      {}", if rapid { "Enabled (Fast)".green() } else { "Disabled".white() });
+        }
     } else {
         println!("  Status:            {}", "Battery device BAT0 unavailable".red());
     }
@@ -197,9 +208,9 @@ pub fn print_full_status(status: &LegionFullStatus) {
         println!(
             "  Write Permissions: {}",
             if l.can_write_hid {
-                "Granted (Direct userspace write permitted)".green().bold()
+                "Granted (via legiond + Polkit)".green().bold()
             } else {
-                "Restricted (Requires udev rule for unprivileged control)".yellow()
+                "Restricted (Start legiond.service for safe unprivileged control)".yellow()
             }
         );
     } else {
@@ -221,12 +232,14 @@ pub fn print_full_status(status: &LegionFullStatus) {
                     .map(|d| format!(" (Default: {})", d))
                     .unwrap_or_default();
 
+                let ro_tag = if attr.writable { "" } else { " [read-only]" };
                 println!(
-                    "  {:<24} = {:>4}{}{}",
+                    "  {:<24} = {:>4}{}{}{}",
                     attr.name,
                     format!("{}", attr.current_value).cyan(),
                     range,
-                    def.white()
+                    def.white(),
+                    ro_tag.yellow()
                 );
             }
         } else {

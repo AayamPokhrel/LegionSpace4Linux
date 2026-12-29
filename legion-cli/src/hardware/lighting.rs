@@ -1,13 +1,21 @@
 use crate::error::{LegionError, Result};
+use crate::hardware::platform::get_vpc_node;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
-const KBD_BACKLIGHT_PATH: &str =
-    "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/leds/platform::kbd_backlight/brightness";
-const FN_LOCK_PATH: &str =
-    "/sys/devices/pci0000:00/0000:00:14.3/PNP0C09:00/VPC2004:00/fn_lock";
+fn get_kbd_backlight_path() -> Option<PathBuf> {
+    let class_led = Path::new("/sys/class/leds/platform::kbd_backlight/brightness");
+    if class_led.exists() {
+        return Some(class_led.to_path_buf());
+    }
+    get_vpc_node("leds/platform::kbd_backlight/brightness")
+}
+
+fn get_fn_lock_path() -> Option<PathBuf> {
+    get_vpc_node("fn_lock")
+}
 
 #[allow(dead_code)]
 const ITE_VID: &str = "048d";
@@ -137,18 +145,19 @@ pub fn find_ite_hidraw() -> Option<PathBuf> {
 }
 
 pub fn get_lighting_status() -> Result<LightingStatus> {
-    let acpi_backlight_level = fs::read_to_string(KBD_BACKLIGHT_PATH)
-        .ok()
+    let acpi_backlight_level = get_kbd_backlight_path()
+        .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|s| s.trim().parse::<u32>().ok());
 
-    let fn_lock = fs::read_to_string(FN_LOCK_PATH)
-        .ok()
+    let fn_lock = get_fn_lock_path()
+        .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|s| s.trim().parse::<u32>().ok())
         .map(|v| v == 1);
 
     let hid_path = find_ite_hidraw();
     let can_write_hid = if let Some(ref p) = hid_path {
         fs::OpenOptions::new().write(true).open(p).is_ok()
+            || (!crate::dbus_client::is_daemon_mode() && crate::dbus_client::is_available())
     } else {
         false
     };
@@ -163,15 +172,18 @@ pub fn get_lighting_status() -> Result<LightingStatus> {
 }
 
 pub fn set_acpi_backlight(level: u32) -> Result<()> {
-    let p = Path::new(KBD_BACKLIGHT_PATH);
-    if !p.exists() {
-        return Err(LegionError::UnsupportedFeature("ACPI keyboard backlight interface not found".into()));
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_kbd_backlight(level);
     }
+
+    let p = get_kbd_backlight_path().ok_or_else(|| {
+        LegionError::UnsupportedFeature("ACPI keyboard backlight interface not found".into())
+    })?;
     if level > 2 {
         return Err(LegionError::InvalidValue("Brightness level must be 0 (off), 1 (low), or 2 (high)".into()));
     }
 
-    fs::write(p, level.to_string()).map_err(|e| {
+    fs::write(&p, level.to_string()).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             LegionError::PermissionDenied {
                 path: p.display().to_string(),
@@ -184,13 +196,15 @@ pub fn set_acpi_backlight(level: u32) -> Result<()> {
 }
 
 pub fn set_fn_lock(enable: bool) -> Result<()> {
-    let p = Path::new(FN_LOCK_PATH);
-    if !p.exists() {
-        return Err(LegionError::UnsupportedFeature("Fn-Lock interface not found".into()));
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_fn_lock(enable).map(|_| ());
     }
+
+    let p = get_fn_lock_path()
+        .ok_or_else(|| LegionError::UnsupportedFeature("Fn-Lock interface not found".into()))?;
     let val = if enable { "1" } else { "0" };
 
-    fs::write(p, val).map_err(|e| {
+    fs::write(&p, val).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             LegionError::PermissionDenied {
                 path: p.display().to_string(),
@@ -224,8 +238,10 @@ pub fn send_hid_feature_report(buf: &[u8]) -> Result<()> {
 
     let fd = file.as_raw_fd();
     let req = hidiocsfeature(buf.len());
+    // Security (C10): HIDIOCSFEATURE is _IOWR; pass a mutable buffer pointer.
+    let mut local_buf = buf.to_vec();
 
-    let ret = unsafe { libc::ioctl(fd, req, buf.as_ptr()) };
+    let ret = unsafe { libc::ioctl(fd, req, local_buf.as_mut_ptr()) };
     if ret < 0 {
         return Err(LegionError::Io(std::io::Error::last_os_error()));
     }
@@ -245,12 +261,30 @@ pub fn set_zone_color(
         return Err(LegionError::InvalidValue(format!("Invalid zone {}. Must be 1, 2, 3, or 4", zone)));
     }
 
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_rgb_zone(
+            zone,
+            effect.to_vendor_code(),
+            speed,
+            brightness,
+            color.r,
+            color.g,
+            color.b,
+        );
+    }
+
+    let effective_effect = if brightness == 0 {
+        LightingEffect::Off
+    } else {
+        effect
+    };
+
     let mut buf = [0u8; 32];
     buf[0] = REPORT_ID_VENDOR; // 0xCC
     buf[1] = zone;             // 0x01 - 0x04
-    buf[2] = effect.to_vendor_code();
+    buf[2] = effective_effect.to_vendor_code();
     buf[3] = speed.clamp(1, 4);
-    buf[4] = brightness.clamp(1, 3);
+    buf[4] = brightness.clamp(0, 3);
     buf[5] = color.r;
     buf[6] = color.g;
     buf[7] = color.b;
@@ -265,6 +299,17 @@ pub fn set_all_zones(
     brightness: u8,
     color: RgbColor,
 ) -> Result<()> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::set_rgb_all(
+            effect.to_vendor_code(),
+            speed,
+            brightness,
+            color.r,
+            color.g,
+            color.b,
+        );
+    }
+
     for zone in 1..=4 {
         set_zone_color(zone, effect, speed, brightness, color)?;
     }
@@ -275,17 +320,25 @@ pub fn set_all_zones(
 
 /// Send profile commit packet (Subcommand 0x18)
 pub fn commit_rgb_profile(profile_idx: u8, brightness: u8) -> Result<()> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::commit_rgb_profile(profile_idx, brightness);
+    }
+
     let mut buf = [0u8; 32];
     buf[0] = REPORT_ID_VENDOR; // 0xCC
     buf[1] = CMD_COMMIT_PROFILE; // 0x18
     buf[2] = profile_idx.clamp(1, 4);
     buf[3] = 1; // flag
-    buf[4] = brightness.clamp(1, 3);
+    buf[4] = brightness.clamp(0, 3);
 
     send_hid_feature_report(&buf)
 }
 
 pub fn apply_preset(name: &str) -> Result<()> {
+    if crate::dbus_client::should_use_daemon() {
+        return crate::dbus_client::apply_rgb_preset(name);
+    }
+
     match name.to_lowercase().as_str() {
         "legion-blue" | "cyan" | "default" => {
             let color = RgbColor::new(0, 211, 254);
