@@ -1,0 +1,17 @@
+[package]
+name = "legiond"
+version = "1.7.0"
+edition = "2021"
+authors = ["AayamPokhrel <pokhrelaayam1010@gmail.com>"]
+description = "Privileged D-Bus & Polkit hardware daemon for LegionSpace4Linux with persistent state sync"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "legiond"
+path = "src/main.rs"
+
+[dependencies]
+legion-cli = { path = "../legion-cli" }
+serde_json = "1.0"
+libc = "0.2"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
