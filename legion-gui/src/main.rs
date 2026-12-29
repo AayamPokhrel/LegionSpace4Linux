@@ -4,6 +4,7 @@ mod motion;
 mod telemetry;
 mod theme;
 mod views;
+mod wayland_blur;
 mod widgets;
 
 use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, RichText, Rounding, Stroke, Vec2, ViewportCommand};
@@ -17,6 +18,7 @@ use telemetry::*;
 use theme::*;
 use views::lighting::LightingState;
 use views::power::PowerSliders;
+use wayland_blur::WaylandBlur;
 use widgets::{AnimState, GlassBatch};
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -49,6 +51,10 @@ impl AppTab {
             AppTab::Lighting => 5,
         }
     }
+
+    fn title(self) -> &'static str {
+        Self::ALL[self.index()].1
+    }
 }
 
 pub struct LegionSpaceApp {
@@ -57,8 +63,9 @@ pub struct LegionSpaceApp {
     current_tab: AppTab,
     status_msg: Option<(String, bool, Instant)>,
 
-    // Optical glass engine & spring animations
+    // Optical glass engine, Wayland wide blur & spring animations
     glass: GlassRenderer,
+    wayland_blur: Option<WaylandBlur>,
     appearance: Appearance,
     reduce_transparency: bool,
     reduce_motion: bool,
@@ -76,6 +83,7 @@ impl LegionSpaceApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_system_fonts(&cc.egui_ctx);
         let (rx, initial) = start_telemetry_thread(cc.egui_ctx.clone());
+        let wayland_blur = WaylandBlur::try_new(cc);
 
         let appearance = if detect_dark_appearance() {
             Appearance::Dark
@@ -99,6 +107,7 @@ impl LegionSpaceApp {
             current_tab: AppTab::Dashboard,
             status_msg: None,
             glass: GlassRenderer::new(),
+            wayland_blur,
             appearance,
             reduce_transparency: false,
             reduce_motion,
@@ -132,7 +141,7 @@ impl LegionSpaceApp {
         visuals.extreme_bg_color = if t.reduce_transparency {
             t.opaque_stage
         } else {
-            Color32::from_rgba_unmultiplied(12, 13, 16, 200)
+            Color32::from_rgba_unmultiplied(12, 13, 16, 190)
         };
         visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
         visuals.widgets.noninteractive.rounding = Rounding::same(CARD_RADIUS);
@@ -140,13 +149,13 @@ impl LegionSpaceApp {
         visuals.widgets.inactive.bg_fill = if t.reduce_transparency {
             t.opaque_capsule
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
         };
         visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         visuals.widgets.hovered.bg_fill = if t.reduce_transparency {
             t.opaque_capsule_active
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 42)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 38)
         };
         visuals.widgets.active.bg_stroke = Stroke::NONE;
         visuals.selection.bg_fill = if self.appearance == Appearance::Dark {
@@ -165,7 +174,7 @@ impl eframe::App for LegionSpaceApp {
             let c = self.theme().opaque_stage;
             [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
         } else {
-            // Genuinely transparent compositor stage (alpha = 0) so live OS blur shines through
+            // Transparent compositor stage (alpha = 0) for live Wayland Apple blur
             [0.0, 0.0, 0.0, 0.0]
         }
     }
@@ -174,6 +183,8 @@ impl eframe::App for LegionSpaceApp {
         if let Some(gl) = gl {
             self.glass.destroy(gl);
         }
+        // Drop WaylandBlur cleanly before window teardown
+        self.wayland_blur = None;
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -181,7 +192,6 @@ impl eframe::App for LegionSpaceApp {
             self.state = new_state;
         }
 
-        // Keyboard shortcuts: Ctrl+Q quits, Escape clears toast
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Q)) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
@@ -200,7 +210,7 @@ impl eframe::App for LegionSpaceApp {
         self.anims.begin_frame(dt);
         self.configure_visuals(ctx, t);
 
-        // Compute concentric floating sheet rects
+        // Floating concentric squircle sheets
         let sidebar_sheet = Rect::from_min_max(
             Pos2::new(screen_rect.min.x + WINDOW_INSET, screen_rect.min.y + WINDOW_INSET),
             Pos2::new(screen_rect.min.x + WINDOW_INSET + SIDEBAR_WIDTH, screen_rect.max.y - WINDOW_INSET),
@@ -210,7 +220,20 @@ impl eframe::App for LegionSpaceApp {
             Pos2::new(screen_rect.max.x - WINDOW_INSET, screen_rect.max.y - WINDOW_INSET),
         );
 
-        // LAYER 0: Both floating concentric squircle sheets in ONE instanced GL draw call
+        // Sync native Wayland compositor wide Apple blur to exact squircle sheets
+        // (Zero Wayland traffic when window dimensions & transparency toggle stay unchanged)
+        if let Some(wb) = &mut self.wayland_blur {
+            let blur_enabled = !self.reduce_transparency && !self.glass.is_failed();
+            wb.sync_regions(
+                &[
+                    (sidebar_sheet, SHEET_RADIUS, SQUIRCLE_SHEET),
+                    (main_sheet, SHEET_RADIUS, SQUIRCLE_SHEET),
+                ],
+                blur_enabled,
+            );
+        }
+
+        // LAYER 0: Large structural squircle sheets floating above live compositor Apple blur
         let bg_painter = ctx.layer_painter(egui::LayerId::background());
         let l0_slot = bg_painter.add(egui::Shape::Noop);
         let mut l0_batch = GlassBatch::new(t, &self.glass, &mut self.anims, screen_h_px, scale, pointer);
@@ -218,13 +241,12 @@ impl eframe::App for LegionSpaceApp {
         l0_batch.push_sheet(main_sheet);
         l0_batch.flush_into(&bg_painter, l0_slot, screen_rect);
 
-        // Animate tab slide gently on tab transition (decoupled under Reduce Motion)
         if self.tab_slide_x.step_smooth(0.0, dt, self.reduce_motion) {
             self.anims.any_animating = true;
         }
         let slide_offset = self.tab_slide_x.x;
 
-        // LAYER 1: Floating Sidebar Content + Gliding Spring Selection Capsule
+        // LAYER 1: Floating Sidebar with spring-gliding refractive selection capsule
         let side_inner = sidebar_sheet.shrink2(Vec2::new(12.0, 16.0));
         egui::Area::new(egui::Id::new("glass_sidebar_area"))
             .fixed_pos(side_inner.min)
@@ -238,7 +260,6 @@ impl eframe::App for LegionSpaceApp {
                 let mut l1_batch = GlassBatch::new(t, &self.glass, &mut self.anims, screen_h_px, scale, pointer);
 
                 ui.vertical(|ui| {
-                    // Header with matching layered crystal emblem
                     ui.horizontal(|ui| {
                         let (emblem_rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::hover());
                         draw_glass_emblem(ui.painter(), emblem_rect.center(), 16.0, self.appearance == Appearance::Dark);
@@ -251,7 +272,6 @@ impl eframe::App for LegionSpaceApp {
 
                     ui.add_space(20.0);
 
-                    // Nav list with ONE gliding spring-driven crystal selection capsule
                     let nav_top = ui.cursor().min.y;
                     let row_gap = 4.0;
                     let row_step = NAV_ROW_HEIGHT + row_gap;
@@ -320,9 +340,7 @@ impl eframe::App for LegionSpaceApp {
                         ui.add_space(row_gap);
                     }
 
-                    // Bottom controls & system status
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        // Compact accessibility & appearance capsules
                         ui.horizontal(|ui| {
                             let is_dark = self.appearance == Appearance::Dark;
                             let (ar, aresp) = ui.allocate_exact_size(Vec2::new(36.0, 28.0), egui::Sense::click());
@@ -361,15 +379,21 @@ impl eframe::App for LegionSpaceApp {
 
                         ui.add_space(8.0);
 
-                        // Device & Sync card
                         widgets::glass_card(ui, &mut l1_batch, 10.0, 14.0, |ui, _batch| {
                             ui.label(RichText::new(&self.state.dmi.product_version).size(11.0).strong().color(t.ink_primary));
                             ui.label(RichText::new(&self.state.fmt.bios_sync_str).size(10.0).color(t.ink_muted));
+                            if let Some(wb) = &self.wayland_blur {
+                                let blur_lbl = if self.reduce_transparency {
+                                    "Backdrop: Opaque fallback".to_owned()
+                                } else {
+                                    format!("Blur: {}", wb.backend_name())
+                                };
+                                ui.label(RichText::new(blur_lbl).size(9.5).color(t.ink_muted));
+                            }
                         });
 
                         ui.add_space(6.0);
 
-                        // Active thermal profile status pill
                         if let Some(th) = &self.state.thermal {
                             let dot = match th.active_mode.as_str() {
                                 "quiet" => t.dot_quiet,
@@ -385,8 +409,8 @@ impl eframe::App for LegionSpaceApp {
                 l1_batch.flush_into(ui.painter(), l1_slot, sidebar_sheet);
             });
 
-        // LAYER 2: Main Content Sheet with ScrollArea-clipped single instanced GL batch
-        let main_inner = main_sheet.shrink2(Vec2::new(20.0, 18.0));
+        // LAYER 2: Main Content Sheet — scrolled cards flow under the floating glass header bar!
+        let main_inner = main_sheet.shrink2(Vec2::new(20.0, 14.0));
         let mut next_toast: Option<(String, bool)> = None;
 
         egui::Area::new(egui::Id::new("glass_main_area"))
@@ -401,9 +425,9 @@ impl eframe::App for LegionSpaceApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let clip = ui.clip_rect();
-                        if slide_offset.abs() > 0.1 {
-                            ui.add_space(slide_offset.abs() * 0.25);
-                        }
+                        // Leave breathing room beneath the floating refractive header bar at scroll=0
+                        ui.add_space(56.0 + slide_offset.abs() * 0.25);
+
                         let l2_slot = ui.painter().add(egui::Shape::Noop);
                         let mut l2_batch = GlassBatch::new(t, &self.glass, &mut self.anims, screen_h_px, scale, pointer);
                         let mut notify_fn = |msg: String| {
@@ -424,11 +448,63 @@ impl eframe::App for LegionSpaceApp {
                     });
             });
 
+        // LAYER 3: Floating Refractive Liquid Glass Top Header Bar
+        // Rendered AFTER ScrollArea so cards, gauges, and numbers visibly blur (Dual-Kawase)
+        // and bend optically (Snell's Law IOR 1.48) as they scroll right underneath!
+        let hdr_rect = Rect::from_min_size(
+            Pos2::new(main_inner.min.x, main_sheet.min.y + 12.0),
+            Vec2::new(main_inner.width(), 40.0),
+        );
+        egui::Area::new(egui::Id::new("glass_floating_header"))
+            .fixed_pos(hdr_rect.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_clip_rect(hdr_rect.expand(24.0));
+                ui.set_min_size(hdr_rect.size());
+                ui.set_max_size(hdr_rect.size());
+
+                let slot = ui.painter().add(egui::Shape::Noop);
+                let mut hb = GlassBatch::new(t, &self.glass, &mut self.anims, screen_h_px, scale, pointer);
+                hb.push_lens_bar(hdr_rect);
+
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new(self.current_tab.title())
+                            .size(13.5)
+                            .strong()
+                            .color(t.ink_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(10.0);
+                        let blur_dot = if self.wayland_blur.is_some() && !self.reduce_transparency {
+                            t.dot_ok
+                        } else {
+                            t.ink_muted
+                        };
+                        let chip_txt = if self.reduce_transparency {
+                            "Opaque"
+                        } else if self.wayland_blur.is_some() {
+                            "Apple Blur · Live"
+                        } else {
+                            "Local Blur · Live"
+                        };
+                        widgets::glass_pill_badge(ui, &mut hb, chip_txt, Some(blur_dot));
+                        ui.add_space(6.0);
+                        widgets::glass_pill_badge(ui, &mut hb, &self.state.fmt.gpu_power_str, None);
+                        ui.add_space(6.0);
+                        widgets::glass_pill_badge(ui, &mut hb, &self.state.fmt.cpu_temp_badge, None);
+                    });
+                });
+
+                hb.flush_into(ui.painter(), slot, hdr_rect.expand(24.0));
+            });
+
         if let Some((msg, is_err)) = next_toast {
             self.notify(msg, is_err);
         }
 
-        // LAYER 3: Optional Floating Neutral Toast Capsule (auto-expires with ONE wakeup)
+        // LAYER 4: Floating Neutral Toast Capsule (Dual-Kawase + Snell lens over page!)
         let mut toast_wait: Option<Duration> = None;
         if let Some((msg, is_err, time)) = self.status_msg.clone() {
             let timeout = if is_err { Duration::from_secs(7) } else { Duration::from_secs(4) };
@@ -438,7 +514,7 @@ impl eframe::App for LegionSpaceApp {
                 let dot_col = if is_err { t.dot_err } else { t.dot_ok };
                 egui::Area::new(egui::Id::new("glass_toast"))
                     .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(SIDEBAR_WIDTH * 0.5, -24.0))
-                    .order(egui::Order::Foreground)
+                    .order(egui::Order::Tooltip)
                     .show(ctx, |ui| {
                         let slot = ui.painter().add(egui::Shape::Noop);
                         let mut tb = GlassBatch::new(t, &self.glass, &mut self.anims, screen_h_px, scale, pointer);
@@ -451,7 +527,7 @@ impl eframe::App for LegionSpaceApp {
                             });
                         });
                         let rect = out.response.rect;
-                        tb.push_capsule(rect, true, false, false);
+                        tb.push_lens_overlay(rect, true);
                         tb.flush_into(ui.painter(), slot, rect.expand(24.0));
                         if ui.interact(rect, egui::Id::new("glass_toast_click"), egui::Sense::click()).clicked() {
                             self.status_msg = None;
@@ -462,7 +538,7 @@ impl eframe::App for LegionSpaceApp {
             }
         }
 
-        // Strict zero-idle repainting: schedule next frame ONLY if a spring is moving or a toast timer expires
+        // Strict zero-idle repainting: schedule next frame ONLY if a spring moves or toast expires
         if self.anims.any_animating {
             ctx.request_repaint();
         } else if let Some(wait) = toast_wait {

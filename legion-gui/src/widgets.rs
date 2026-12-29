@@ -8,10 +8,6 @@ use crate::theme::{GlassTheme, CARD_RADIUS, PILL_HEIGHT, SHEET_RADIUS, SQUIRCLE_
 
 // ==============================================================================
 // Spring Animation Registry (Zero Idle Wakeups)
-// ------------------------------------------------------------------------------
-// Stores pixel-unit Spring instances across frames keyed by egui::Id.
-// Once every spring reports settled, `any_animating` stays false and the app
-// stops scheduling repaint frames completely (0% idle CPU / GPU).
 // ==============================================================================
 
 #[derive(Default)]
@@ -52,14 +48,23 @@ impl AnimState {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct CardSlot {
+    layer: u8,
+    idx: usize,
+}
+
 // ==============================================================================
-// Single-Draw-Call Glass Batch Recorder
+// Two-Regime Multi-Layer Glass Batch Recorder
 // ------------------------------------------------------------------------------
-// Collects all GlassInstances for a layer (cards, buttons, pills, switch troughs,
-// switch droplets, slider tracks/thumbs, progress bars) in exact back-to-front
-// order and replaces a single reserved `Shape::Noop` slot with ONE instanced GL
-// draw call (or clean opaque neutral vector shapes when Reduce Transparency is
-// enabled or GL shader init fails).
+// Separates back-to-front geometry into ordered instanced passes so EVERY
+// foreground button, switch droplet, slider thumb, and floating pill genuinely
+// captures, Dual-Kawase blurs, and Snell-refracts the cards/tracks underneath:
+//   - sheets      (use_local = false): Large panes over OS compositor wide blur
+//   - outer_cards (use_local = true):  Creamy wide blur + subtle rim bend
+//   - inner_cards (use_local = true):  Refracts outer_cards + desktop light
+//   - tracks      (use_local = false): Thin concave troughs & progress fills
+//   - controls    (use_local = true):  Buttons, capsules, switch/slider droplets
 // ==============================================================================
 
 pub struct GlassBatch<'a> {
@@ -70,8 +75,17 @@ pub struct GlassBatch<'a> {
     pub scale: f32,
     pub pointer: Option<Pos2>,
     fallback: bool,
-    instances: Vec<GlassInstance>,
-    fallback_shapes: Vec<egui::Shape>,
+    card_depth: u32,
+    sheets: Vec<GlassInstance>,
+    outer_cards: Vec<GlassInstance>,
+    inner_cards: Vec<GlassInstance>,
+    tracks: Vec<GlassInstance>,
+    controls: Vec<GlassInstance>,
+    fb_sheets: Vec<egui::Shape>,
+    fb_outer: Vec<egui::Shape>,
+    fb_inner: Vec<egui::Shape>,
+    fb_tracks: Vec<egui::Shape>,
+    fb_controls: Vec<egui::Shape>,
 }
 
 impl<'a> GlassBatch<'a> {
@@ -92,38 +106,49 @@ impl<'a> GlassBatch<'a> {
             scale,
             pointer,
             fallback,
-            instances: Vec::with_capacity(64),
-            fallback_shapes: Vec::new(),
+            card_depth: 0,
+            sheets: Vec::new(),
+            outer_cards: Vec::with_capacity(8),
+            inner_cards: Vec::with_capacity(16),
+            tracks: Vec::with_capacity(16),
+            controls: Vec::with_capacity(32),
+            fb_sheets: Vec::new(),
+            fb_outer: Vec::new(),
+            fb_inner: Vec::new(),
+            fb_tracks: Vec::new(),
+            fb_controls: Vec::new(),
         }
     }
 
     #[inline]
-    pub fn reserve_slot(&mut self) -> usize {
-        if self.fallback {
-            let idx = self.fallback_shapes.len();
-            self.fallback_shapes.push(egui::Shape::Noop);
-            idx
+    pub fn begin_card(&mut self) -> CardSlot {
+        let layer = if self.card_depth == 0 { 0 } else { 1 };
+        self.card_depth += 1;
+        let idx = if self.fallback {
+            let v = if layer == 0 { &mut self.fb_outer } else { &mut self.fb_inner };
+            let i = v.len();
+            v.push(egui::Shape::Noop);
+            i
         } else {
-            let idx = self.instances.len();
-            self.instances.push(GlassInstance::empty());
-            idx
-        }
+            let v = if layer == 0 { &mut self.outer_cards } else { &mut self.inner_cards };
+            let i = v.len();
+            v.push(GlassInstance::empty());
+            i
+        };
+        CardSlot { layer, idx }
     }
 
     #[inline]
-    pub fn set_card(&mut self, idx: usize, rect: Rect, radius: f32, active: bool) {
+    pub fn end_card(&mut self, slot: CardSlot, rect: Rect, radius: f32, active: bool) {
+        self.card_depth = self.card_depth.saturating_sub(1);
         if self.fallback {
-            let fill = if active {
-                self.theme.opaque_capsule_active
+            let fill = if active { self.theme.opaque_capsule_active } else { self.theme.opaque_sheet };
+            let s = make_opaque_shape(rect, radius, fill, Stroke::new(1.0_f32, self.theme.opaque_hairline));
+            if slot.layer == 0 {
+                self.fb_outer[slot.idx] = s;
             } else {
-                self.theme.opaque_sheet
-            };
-            self.fallback_shapes[idx] = make_opaque_shape(
-                rect,
-                radius,
-                fill,
-                Stroke::new(1.0_f32, self.theme.opaque_hairline),
-            );
+                self.fb_inner[slot.idx] = s;
+            }
             return;
         }
         let veil = if active {
@@ -131,31 +156,40 @@ impl<'a> GlassBatch<'a> {
         } else {
             self.theme.capsule_veil_alpha * 0.85
         };
-        self.instances[idx] = GlassInstance::from_rect(
+        // Large areas lean heavily toward creamy Apple Dual-Kawase blur with smooth bevel bend
+        let inst = GlassInstance::from_rect(
             rect,
             self.screen_h_px,
             self.scale,
             radius,
             SQUIRCLE_SHEET,
-            (radius * 0.72).clamp(6.0, 14.0),
+            (radius * 0.85).clamp(8.0, 18.0),
             veil,
             self.theme.capsule_spec * if active { 1.0 } else { 0.72 },
-            if active { 0.55 } else { 0.28 },
-            if active { 0.42 } else { 0.20 },
+            if active { 0.56 } else { 0.28 },
+            if active { 0.44 } else { 0.20 },
             self.theme.shadow_strength * if active { 0.45 } else { 0.24 },
             3.0,
-            if active { 10.0 } else { 6.0 },
+            if active { 11.0 } else { 7.0 },
             self.theme.is_dark_f,
             0.0, // Strict zero-tint
-            if active { 0.55 } else { 0.0 },
+            if active { 0.52 } else { 0.0 },
+            10.0,  // gentle Snell bevel bend on cards
+            0.0,   // calm center (no zoom distortion over reading surfaces!)
+            0.84,  // creamy Apple wide blur
             self.pointer,
         );
+        if slot.layer == 0 {
+            self.outer_cards[slot.idx] = inst;
+        } else {
+            self.inner_cards[slot.idx] = inst;
+        }
     }
 
     #[inline]
     pub fn push_sheet(&mut self, rect: Rect) {
         if self.fallback {
-            self.fallback_shapes.push(make_opaque_shape(
+            self.fb_sheets.push(make_opaque_shape(
                 rect,
                 SHEET_RADIUS,
                 self.theme.opaque_sheet,
@@ -163,22 +197,25 @@ impl<'a> GlassBatch<'a> {
             ));
             return;
         }
-        self.instances.push(GlassInstance::from_rect(
+        self.sheets.push(GlassInstance::from_rect(
             rect,
             self.screen_h_px,
             self.scale,
             SHEET_RADIUS,
             SQUIRCLE_SHEET,
-            18.0,
+            22.0,
             self.theme.sheet_veil_alpha,
             self.theme.sheet_spec,
             0.34,
             0.22,
             self.theme.shadow_strength,
             5.0,
-            18.0,
+            20.0,
             self.theme.is_dark_f,
-            0.0, // Strict zero-tint
+            0.0,
+            0.0,
+            0.0,
+            0.0,
             0.0,
             self.pointer,
         ));
@@ -186,14 +223,69 @@ impl<'a> GlassBatch<'a> {
 
     #[inline]
     pub fn push_capsule(&mut self, rect: Rect, active: bool, hovered: bool, pressed: bool) {
+        self.push_capsule_optics(rect, active, hovered, pressed, 16.0, 0.045, 0.68);
+    }
+
+    /// Floating glass overlay bar (sticky header): pushes into `outer_cards` so nested
+    /// pill badges drawn in `controls` cleanly refract on top without shadow erase!
+    #[inline]
+    pub fn push_lens_bar(&mut self, rect: Rect) {
         let r = rect.height() * 0.5;
         if self.fallback {
-            let fill = if active || pressed {
-                self.theme.opaque_capsule_active
-            } else {
-                self.theme.opaque_capsule
-            };
-            self.fallback_shapes.push(make_opaque_shape(
+            self.fb_outer.push(make_opaque_shape(
+                rect,
+                r,
+                self.theme.opaque_sheet,
+                Stroke::new(1.0_f32, self.theme.opaque_hairline),
+            ));
+            return;
+        }
+        self.outer_cards.push(GlassInstance::from_rect(
+            rect,
+            self.screen_h_px,
+            self.scale,
+            r,
+            SQUIRCLE_CAPSULE,
+            (r * 0.92).clamp(10.0, 20.0),
+            self.theme.capsule_veil_alpha * 1.15,
+            self.theme.capsule_spec * 0.98,
+            0.52,
+            0.38,
+            self.theme.shadow_strength * 0.36,
+            3.0,
+            10.0,
+            self.theme.is_dark_f,
+            0.0,
+            0.25,
+            24.0,  // real Snell bevel bend across scrolled cards
+            0.03,  // subtle lens pull
+            0.78,  // creamy Apple Dual-Kawase blur
+            self.pointer,
+        ));
+    }
+
+    /// Floating glass overlay capsule (toast): stronger Snell bevel bending
+    /// and silky Apple Dual-Kawase blur so scrolled cards visibly warp right underneath!
+    #[inline]
+    pub fn push_lens_overlay(&mut self, rect: Rect, active: bool) {
+        self.push_capsule_optics(rect, active, false, false, 24.0, 0.03, 0.78);
+    }
+
+    #[inline]
+    fn push_capsule_optics(
+        &mut self,
+        rect: Rect,
+        active: bool,
+        hovered: bool,
+        pressed: bool,
+        refract_gain_pt: f32,
+        droplet_magnify: f32,
+        blur_mix_base: f32,
+    ) {
+        let r = rect.height() * 0.5;
+        if self.fallback {
+            let fill = if active || pressed { self.theme.opaque_capsule_active } else { self.theme.opaque_capsule };
+            self.fb_controls.push(make_opaque_shape(
                 rect,
                 r,
                 fill,
@@ -217,23 +309,26 @@ impl<'a> GlassBatch<'a> {
         } else {
             0.0
         };
-        self.instances.push(GlassInstance::from_rect(
+        self.controls.push(GlassInstance::from_rect(
             rect,
             self.screen_h_px,
             self.scale,
             r,
             SQUIRCLE_CAPSULE,
-            (r * 0.85).clamp(4.0, 14.0),
+            (r * 0.92).clamp(6.0, 18.0),
             veil,
-            self.theme.capsule_spec * if active || hovered { 1.0 } else { 0.84 },
-            if active { 0.58 } else { 0.36 },
-            if active { 0.44 } else { 0.24 },
-            self.theme.shadow_strength * if active { 0.42 } else { 0.18 },
-            2.0,
-            if active { 8.0 } else { 4.5 },
+            self.theme.capsule_spec * if active || hovered { 1.0 } else { 0.86 },
+            if active { 0.62 } else { 0.38 },
+            if active { 0.48 } else { 0.26 },
+            self.theme.shadow_strength * if active { 0.44 } else { 0.22 },
+            2.5,
+            if active { 9.0 } else { 5.5 },
             self.theme.is_dark_f,
-            0.0, // Strict zero-tint
+            0.0, // Strict zero-tint: underlying real colors bend optically
             boost,
+            refract_gain_pt,
+            droplet_magnify,
+            blur_mix_base,
             self.pointer,
         ));
     }
@@ -242,7 +337,7 @@ impl<'a> GlassBatch<'a> {
     pub fn push_trough(&mut self, rect: Rect) {
         let r = rect.height() * 0.5;
         if self.fallback {
-            self.fallback_shapes.push(make_opaque_shape(
+            self.fb_tracks.push(make_opaque_shape(
                 rect,
                 r,
                 self.theme.opaque_capsule,
@@ -250,7 +345,7 @@ impl<'a> GlassBatch<'a> {
             ));
             return;
         }
-        self.instances.push(GlassInstance::from_rect(
+        self.tracks.push(GlassInstance::from_rect(
             rect,
             self.screen_h_px,
             self.scale,
@@ -258,13 +353,16 @@ impl<'a> GlassBatch<'a> {
             SQUIRCLE_CAPSULE,
             (r * 0.9).clamp(2.5, 8.0),
             self.theme.track_veil_alpha,
-            self.theme.capsule_spec * 0.40,
+            self.theme.capsule_spec * 0.42,
             0.08,
             0.14,
             0.0,
             0.0,
             0.0,
             self.theme.is_dark_f,
+            0.0,
+            0.0,
+            0.0,
             0.0,
             0.0,
             None,
@@ -278,14 +376,10 @@ impl<'a> GlassBatch<'a> {
         }
         let r = rect.height() * 0.5;
         if self.fallback {
-            self.fallback_shapes.push(egui::Shape::rect_filled(
-                rect,
-                Rounding::same(r),
-                self.theme.ink_primary,
-            ));
+            self.fb_tracks.push(egui::Shape::rect_filled(rect, Rounding::same(r), self.theme.ink_primary));
             return;
         }
-        self.instances.push(GlassInstance::from_rect(
+        self.tracks.push(GlassInstance::from_rect(
             rect,
             self.screen_h_px,
             self.scale,
@@ -302,6 +396,9 @@ impl<'a> GlassBatch<'a> {
             self.theme.is_dark_f,
             0.0,
             0.85,
+            0.0,
+            0.0,
+            0.0,
             self.pointer,
         ));
     }
@@ -310,7 +407,7 @@ impl<'a> GlassBatch<'a> {
     pub fn push_droplet(&mut self, rect: Rect, active_boost: f32) {
         let r = rect.height() * 0.5;
         if self.fallback {
-            self.fallback_shapes.push(make_opaque_shape(
+            self.fb_controls.push(make_opaque_shape(
                 rect,
                 r,
                 self.theme.ink_primary,
@@ -318,32 +415,66 @@ impl<'a> GlassBatch<'a> {
             ));
             return;
         }
-        self.instances.push(GlassInstance::from_rect(
+        // Real refractive droplet: Snell bend + convex magnification pull warping tracks behind!
+        self.controls.push(GlassInstance::from_rect(
             rect,
             self.screen_h_px,
             self.scale,
             r,
             SQUIRCLE_CAPSULE,
-            r.clamp(4.0, 12.0),
+            r.clamp(5.0, 14.0),
             self.theme.droplet_veil_alpha,
             self.theme.capsule_spec,
-            0.78,
-            0.55,
+            0.82,
+            0.58,
             self.theme.shadow_strength * 0.44,
             2.0,
             6.5,
             self.theme.is_dark_f,
             0.0,
             active_boost,
+            18.0,  // visible Snell rim bend
+            0.12,  // convex water-droplet magnification
+            0.42,  // crisp liquid clarity
             self.pointer,
         ));
     }
 
     pub fn flush_into(self, painter: &egui::Painter, slot: egui::layers::ShapeIdx, clip_rect: Rect) {
         if self.fallback {
-            painter.set(slot, egui::Shape::Vec(self.fallback_shapes));
-        } else if !self.instances.is_empty() {
-            painter.set(slot, self.renderer.make_callback(clip_rect, self.instances));
+            let mut out = Vec::new();
+            out.extend(self.fb_sheets);
+            out.extend(self.fb_outer);
+            out.extend(self.fb_inner);
+            out.extend(self.fb_tracks);
+            out.extend(self.fb_controls);
+            if !out.is_empty() {
+                painter.set(slot, egui::Shape::Vec(out));
+            }
+            return;
+        }
+
+        let mut shapes = Vec::with_capacity(5);
+        if !self.sheets.is_empty() {
+            shapes.push(self.renderer.make_callback(clip_rect, self.sheets, false));
+        }
+        if !self.outer_cards.is_empty() {
+            shapes.push(self.renderer.make_callback(clip_rect, self.outer_cards, true));
+        }
+        if !self.inner_cards.is_empty() {
+            shapes.push(self.renderer.make_callback(clip_rect, self.inner_cards, true));
+        }
+        if !self.tracks.is_empty() {
+            shapes.push(self.renderer.make_callback(clip_rect, self.tracks, false));
+        }
+        if !self.controls.is_empty() {
+            shapes.push(self.renderer.make_callback(clip_rect, self.controls, true));
+        }
+
+        match shapes.len() {
+            0 => {}
+            1 => painter.set(slot, shapes.pop().unwrap()),
+            _ => painter.set(slot, egui::Shape::Vec(shapes)),
         }
     }
 }
@@ -368,7 +499,6 @@ fn check_keyboard_activate(response: &egui::Response, ui: &egui::Ui) -> bool {
             && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)))
 }
 
-/// Nested untinted crystal glass container card inside a floating sheet
 pub fn glass_card<R>(
     ui: &mut egui::Ui,
     batch: &mut GlassBatch<'_>,
@@ -376,14 +506,13 @@ pub fn glass_card<R>(
     radius: f32,
     add_contents: impl FnOnce(&mut egui::Ui, &mut GlassBatch<'_>) -> R,
 ) -> (egui::Response, R) {
-    let idx = batch.reserve_slot();
+    let slot = batch.begin_card();
     let frame = egui::Frame::none().inner_margin(egui::Margin::same(pad));
     let out = frame.show(ui, |ui| add_contents(ui, batch));
-    batch.set_card(idx, out.response.rect, radius, false);
+    batch.end_card(slot, out.response.rect, radius, false);
     (out.response, out.inner)
 }
 
-/// Interactive selectable glass card (single source rect + keyboard + focus ring)
 pub fn glass_selectable_card(
     ui: &mut egui::Ui,
     batch: &mut GlassBatch<'_>,
@@ -392,7 +521,7 @@ pub fn glass_selectable_card(
     pad: f32,
     add_contents: impl FnOnce(&mut egui::Ui, &mut GlassBatch<'_>),
 ) -> bool {
-    let idx = batch.reserve_slot();
+    let slot = batch.begin_card();
     let frame = egui::Frame::none().inner_margin(egui::Margin::same(pad));
     let out = frame.show(ui, |ui| add_contents(ui, batch));
     let rect = out.response.rect;
@@ -407,14 +536,13 @@ pub fn glass_selectable_card(
         rect
     };
 
-    batch.set_card(idx, draw_rect, CARD_RADIUS, selected || resp.hovered());
+    batch.end_card(slot, draw_rect, CARD_RADIUS, selected || resp.hovered());
     if resp.has_focus() {
         draw_focus_ring(ui.painter(), rect, CARD_RADIUS, batch.theme);
     }
     check_keyboard_activate(&resp, ui)
 }
 
-/// Pure clear untinted optical crystal capsule button
 pub fn glass_button(
     ui: &mut egui::Ui,
     batch: &mut GlassBatch<'_>,
@@ -448,11 +576,7 @@ pub fn glass_button(
         ui.painter().circle_filled(Pos2::new(x + 3.0, draw_rect.center().y), 3.0, dcol);
         x += 14.0;
     }
-    let text_col = if active {
-        batch.theme.ink_primary
-    } else {
-        batch.theme.ink_secondary
-    };
+    let text_col = if active { batch.theme.ink_primary } else { batch.theme.ink_secondary };
     ui.painter().text(
         Pos2::new(x, draw_rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -467,7 +591,6 @@ pub fn glass_button(
     check_keyboard_activate(&resp, ui)
 }
 
-/// Compact untinted status capsule pill with optional tiny <= 6px status dot
 pub fn glass_pill_badge(
     ui: &mut egui::Ui,
     batch: &mut GlassBatch<'_>,
@@ -496,7 +619,6 @@ pub fn glass_pill_badge(
     );
 }
 
-/// Concave untinted crystal toggle switch with spring-gliding droplet & velocity stretch
 pub fn glass_switch(
     ui: &mut egui::Ui,
     batch: &mut GlassBatch<'_>,
@@ -513,26 +635,26 @@ pub fn glass_switch(
     }
 
     let is_on = *value;
-    let travel = 22.0; // rect.width() - thumb_w - pad*2
+    let travel = 22.0;
     let target = if is_on { travel } else { 0.0 };
     let pos_x = batch.anims.step_snappy(id, target, batch.theme.reduce_motion);
     let vel = if batch.theme.reduce_motion { 0.0 } else { batch.anims.spring_vel(id).abs() };
     let stretch = (vel * 0.015).clamp(0.0, 4.0);
 
-    // Concave thin glass trough
     batch.push_trough(rect);
 
-    // Gliding crystal droplet thumb
     let thumb_w = 22.0 + stretch;
     let thumb_h = (22.0 - stretch * 0.30).max(17.0);
     let thumb_cx = rect.min.x + 13.0 + pos_x;
     let thumb_rect = Rect::from_center_size(
-        Pos2::new(thumb_cx.clamp(rect.min.x + thumb_w * 0.5 + 2.0, rect.max.x - thumb_w * 0.5 - 2.0), rect.center().y),
+        Pos2::new(
+            thumb_cx.clamp(rect.min.x + thumb_w * 0.5 + 2.0, rect.max.x - thumb_w * 0.5 - 2.0),
+            rect.center().y,
+        ),
         Vec2::new(thumb_w, thumb_h),
     );
     batch.push_droplet(thumb_rect, if is_on { 0.90 } else { 0.15 });
 
-    // Subtle crisp checkmark or ring dot inside droplet
     let fg = if batch.theme.reduce_transparency || batch.renderer.is_failed() {
         batch.theme.opaque_sheet
     } else {
@@ -550,7 +672,6 @@ pub fn glass_switch(
     resp.changed()
 }
 
-/// Concave crystal slider with direct drag tracking, keyboard arrows & tabular readout pill
 pub fn glass_slider_f64(
     ui: &mut egui::Ui,
     batch: &mut GlassBatch<'_>,
@@ -563,7 +684,6 @@ pub fn glass_slider_f64(
     let min_f = *range.start();
     let max_f = *range.end();
     let span = (max_f - min_f).max(1e-6);
-    let ratio = ((*value - min_f) / span).clamp(0.0, 1.0) as f32;
     let mut changed = false;
 
     ui.vertical(|ui| {
@@ -622,7 +742,6 @@ pub fn glass_slider_f64(
         if resp.has_focus() {
             draw_focus_ring(ui.painter(), hit_rect, 11.0, batch.theme);
         }
-        let _ = ratio;
     });
 
     changed
@@ -696,7 +815,6 @@ pub fn glass_slider_u8(
     changed
 }
 
-/// Pure monochrome concave glass progress bar
 pub fn glass_progress_bar(ui: &mut egui::Ui, batch: &mut GlassBatch<'_>, ratio: f32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(40.0), height), egui::Sense::hover());
     batch.push_trough(rect);
@@ -706,7 +824,6 @@ pub fn glass_progress_bar(ui: &mut egui::Ui, batch: &mut GlassBatch<'_>, ratio: 
     }
 }
 
-/// Low-allocation monochrome circular arc gauge
 pub fn glass_ring_gauge(
     ui: &mut egui::Ui,
     theme: GlassTheme,
@@ -760,7 +877,6 @@ pub fn glass_ring_gauge(
     );
 }
 
-/// Small section header row with monochrome icon + title + subtitle
 pub fn glass_section_header(
     ui: &mut egui::Ui,
     theme: GlassTheme,
