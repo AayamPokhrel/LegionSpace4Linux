@@ -1,0 +1,87 @@
+# Maintainer: AayamPokhrel <pokhrelaayam1010@gmail.com>
+pkgname=legionspace
+pkgver=1.7.0
+pkgrel=1
+pkgdesc="Native Linux hardware daemon (legiond), CLI, and Material You GUI for Lenovo Legion laptops"
+arch=('x86_64' 'aarch64')
+url="https://github.com/AayamPokhrel/LegionSpace4Linux"
+license=('MIT')
+depends=(
+  'wayland'
+  'libxkbcommon'
+  'libglvnd'
+  'vulkan-icd-loader'
+  'libx11'
+  'libxcursor'
+  'libxrandr'
+  'libxi'
+  'polkit'
+  'dbus'
+  'systemd'
+  'glib2'
+  'desktop-file-utils'
+  'gtk-update-icon-cache'
+)
+optdepends=(
+  'nvidia-utils: NVIDIA GPU telemetry, power envelope, and clock control'
+  'nvidia-settings: NVIDIA PowerMizer tuning'
+  'power-profiles-daemon: Desktop power profile integration'
+  'noto-fonts: Recommended UI font'
+)
+makedepends=('cargo' 'pkgconf')
+provides=('legion-cli' 'legionctl' 'legiond' 'legionspace')
+conflicts=('legion-cli' 'legionspace-git')
+install=legionspace.install
+source=("${pkgname}-${pkgver}-src.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')" || cargo fetch --locked
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --locked 2>/dev/null || cargo build --release --locked
+}
+
+check() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --locked 2>/dev/null || cargo test --locked
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  # Binaries
+  install -Dm755 target/release/legion-cli "${pkgdir}/usr/bin/legion-cli"
+  install -Dm755 target/release/legionctl "${pkgdir}/usr/bin/legionctl"
+  install -Dm755 target/release/legionspace "${pkgdir}/usr/bin/legionspace"
+  ln -sf legionspace "${pkgdir}/usr/bin/legion-gui"
+  install -Dm755 target/release/legiond "${pkgdir}/usr/bin/legiond"
+
+  # D-Bus, Polkit, and systemd unit (zero world-writable udev rules)
+  install -Dm644 data/org.legionspace.Legion1.conf \
+    "${pkgdir}/usr/share/dbus-1/system.d/org.legionspace.Legion1.conf"
+  install -Dm644 data/org.legionspace.Legion1.service \
+    "${pkgdir}/usr/share/dbus-1/system-services/org.legionspace.Legion1.service"
+  install -Dm644 data/org.legionspace.legion.policy \
+    "${pkgdir}/usr/share/polkit-1/actions/org.legionspace.legion.policy"
+  install -Dm644 data/legiond.service \
+    "${pkgdir}/usr/lib/systemd/system/legiond.service"
+  sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/legiond|' \
+    "${pkgdir}/usr/lib/systemd/system/legiond.service"
+
+  # Desktop entry & icon
+  install -Dm644 desktop/legion-space.desktop \
+    "${pkgdir}/usr/share/applications/legion-space.desktop"
+  install -Dm644 desktop/legion-space.svg \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/legion-space.svg"
+
+  # Docs
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

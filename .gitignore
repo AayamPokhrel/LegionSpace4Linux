@@ -2,9 +2,14 @@ legionspace-1.9.11.5_x64_rtm.exe
 extracted/
 target/
 legion-cli/target/
-result
-result-*
+legion-gui/target/
+dist/
+/pkg/
+/src/
+*.pkg.tar.*
+*.tar.gz
 *.log
 *.bak
 __pycache__/
 *.pyc
+.codegraph/

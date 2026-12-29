@@ -2,6 +2,6 @@
 members = [
     "legion-cli",
     "legion-gui",
+    "legiond",
 ]
 resolver = "2"
-

@@ -5,22 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
 echo "=========================================================="
-echo " Building Lenovo Legion CLI Utility (Release Mode)"
+echo " Building LegionSpace4Linux Workspace (Release Mode)"
 echo "=========================================================="
 
-if ! command -v cargo &>/dev/null; then
-    echo "Cargo not found in current PATH. Attempting nix-shell environment..."
-    nix-shell -p cargo rustc --run "cd legion-cli && cargo build --release"
-else
-    cd legion-cli
-    cargo build --release
-    cd ..
-fi
+./install.sh --check-deps
+cargo build --release --locked
 
 echo ""
 echo "Build succeeded!"
 echo "Binaries available at:"
-echo "  - ${SCRIPT_DIR}/legion-cli/target/release/legion-cli"
-echo "  - ${SCRIPT_DIR}/legion-cli/target/release/legionctl"
+echo "  - ${SCRIPT_DIR}/target/release/legion-cli"
+echo "  - ${SCRIPT_DIR}/target/release/legionctl"
+echo "  - ${SCRIPT_DIR}/target/release/legionspace"
+echo "  - ${SCRIPT_DIR}/target/release/legiond"
 echo "=========================================================="
-

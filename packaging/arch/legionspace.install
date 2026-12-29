@@ -1,0 +1,27 @@
+post_install() {
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl reload dbus.service 2>/dev/null || systemctl reload dbus-broker.service 2>/dev/null || true
+  echo "==> Enable and start the secure hardware daemon:"
+  echo "    sudo systemctl enable --now legiond.service"
+  if [ -d /sys/devices/platform/NVDA0820:00 ]; then
+    echo "==> On NVIDIA laptops, enable Dynamic Boost so the GPU isn't capped at 50 W:"
+    echo "    sudo systemctl enable --now nvidia-powerd.service"
+  fi
+}
+
+post_upgrade() {
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl reload dbus.service 2>/dev/null || systemctl reload dbus-broker.service 2>/dev/null || true
+  if systemctl is-active --quiet legiond.service 2>/dev/null; then
+    systemctl restart legiond.service 2>/dev/null || true
+  fi
+}
+
+pre_remove() {
+  systemctl disable --now legiond.service 2>/dev/null || true
+}
+
+post_remove() {
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl reload dbus.service 2>/dev/null || systemctl reload dbus-broker.service 2>/dev/null || true
+}
