@@ -1539,7 +1539,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "legion-cli"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "clap",
  "colored",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "legiond"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "legion-cli",
  "libc",
@@ -1561,14 +1561,19 @@ dependencies = [
 
 [[package]]
 name = "legionspace-gui"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "eframe",
  "egui",
  "glow 0.14.2",
  "legion-cli",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
 ]
 
 [[package]]

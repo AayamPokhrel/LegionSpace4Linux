@@ -1,6 +1,6 @@
 [package]
 name = "legiond"
-version = "1.7.0"
+version = "1.7.1"
 edition = "2021"
 authors = ["AayamPokhrel <pokhrelaayam1010@gmail.com>"]
 description = "Privileged D-Bus & Polkit hardware daemon for LegionSpace4Linux with persistent state sync"

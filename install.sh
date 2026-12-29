@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Universal Linux Installer for LegionSpace4Linux (v1.7.0)
+# Universal Linux Installer for LegionSpace4Linux (v1.7.1)
 #
 # Supports:
 #   - Prebuilt universal binary package (auto-detected when ./bin/legiond exists)
@@ -78,7 +78,7 @@ REAL_USER="${SUDO_USER:-$USER}"
 REAL_HOME=$(getent passwd "$REAL_USER" | cut -d: -f6 || echo "/home/$REAL_USER")
 
 echo -e "${CYAN}${BOLD}========================================================================${NC}"
-echo -e "${CYAN}${BOLD}   LegionSpace4Linux Universal Installer (v1.7.0)                       ${NC}"
+echo -e "${CYAN}${BOLD}   LegionSpace4Linux Universal Installer (v1.7.1)                       ${NC}"
 echo -e "${CYAN}${BOLD}========================================================================${NC}"
 echo -e "  ${BLUE}Mode:${NC}            $( [ "$PREBUILT" = true ] && echo 'Prebuilt binary bundle' || echo 'Build from source' )"
 echo -e "  ${BLUE}Target User:${NC}     ${BOLD}${REAL_USER}${NC} (${REAL_HOME})"

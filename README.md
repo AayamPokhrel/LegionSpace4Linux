@@ -74,7 +74,7 @@ sudo ./uninstall.sh
 make packages
 
 # Install the generated Arch package
-sudo pacman -U dist/legionspace-1.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U dist/legionspace-1.7.1-1-x86_64.pkg.tar.zst
 sudo systemctl enable --now legiond.service
 sudo systemctl enable --now nvidia-powerd.service   # on NVIDIA laptops
 ```
